@@ -444,6 +444,8 @@ describe('extension host with mocked vscode and a real git repository', () => {
     mocks.showWarningMessage.mockResolvedValue('Run');
     const beforeMerge = mocks.posted.length;
     await handler({ type: 'merge', branch: 'host-feature' });
+    const isMergeCommit = (sha: string) =>
+      git(repo, 'rev-list', '--parents', '-n', '1', sha).trim().split(' ').length === 3;
     await vi.waitFor(() =>
       expect(
         mocks.posted
@@ -452,14 +454,22 @@ describe('extension host with mocked vscode and a real git repository', () => {
             (message) =>
               message.type === 'update' &&
               !message.appended &&
+              message.data.branch === 'main' &&
               message.data.totalCommits === 10 &&
-              message.data.headSha === git(repo, 'rev-parse', 'HEAD').trim(),
+              isMergeCommit(message.data.headSha),
           ),
       ).toBe(true),
     );
     const mergeUpdate = mocks.posted
       .slice(beforeMerge)
-      .find((message) => message.type === 'update' && !message.appended && message.data.totalCommits === 10) as {
+      .find(
+        (message) =>
+          message.type === 'update' &&
+          !message.appended &&
+          message.data.branch === 'main' &&
+          message.data.totalCommits === 10 &&
+          isMergeCommit(message.data.headSha),
+      ) as {
       type: 'update';
       data: { totalCommits: number; headSha: string };
     };
