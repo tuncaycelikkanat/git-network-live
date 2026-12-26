@@ -426,4 +426,38 @@ describe('App integration', () => {
     await waitFor(() => expect(document.querySelector('.canvas-empty')).not.toBeNull());
     expect(document.querySelector('.minimap-meta')?.textContent).toContain('0/0');
   });
+
+  it('supports global keyboard shortcuts for search, layout, minimap, latest and escape', async () => {
+    render(<App />);
+    await open();
+
+    const search = document.querySelector('.search-input') as HTMLInputElement;
+    fireEvent.keyDown(window, { key: '/' });
+    expect(document.activeElement).toBe(search);
+    search.blur();
+
+    expect(document.querySelector('.minimap')).not.toBeNull();
+    fireEvent.keyDown(window, { key: 'm' });
+    await waitFor(() => expect(document.querySelector('.minimap')).toBeNull());
+    fireEvent.keyDown(window, { key: 'M' });
+    await waitFor(() => expect(document.querySelector('.minimap')).not.toBeNull());
+
+    fireEvent.keyDown(window, { key: 'l' });
+    await waitFor(() =>
+      expect(
+        Array.from(document.querySelectorAll('.mode-toggle button'))
+          .find((b) => b.textContent === 'Author')
+          ?.classList.contains('active'),
+      ).toBe(true),
+    );
+
+    fireEvent.keyDown(window, { key: '0' });
+
+    fireEvent.click(nodes()[0]);
+    await waitFor(() => expect(document.querySelector('.drawer')).not.toBeNull());
+    send({ type: 'error', message: 'Diff failed' });
+    await waitFor(() => expect(document.querySelector('.drawer-error')?.textContent).toBe('Diff failed'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.drawer')).toBeNull());
+  });
 });
