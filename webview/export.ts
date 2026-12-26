@@ -1,16 +1,39 @@
 import type { GraphLayout } from '../src/graphLayout';
 import { initials } from './utils';
 
+function stripXmlControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code >= 0 && code <= 0x08) || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f)) {
+      continue;
+    }
+    out += value[i];
+  }
+  return out;
+}
+
 function escapeXml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return stripXmlControlChars(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+function safeColor(value: string, fallback: string): string {
+  const trimmed = (value ?? '').trim();
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed) ? trimmed : fallback;
+}
+
 export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}): string {
   const dark = options.dark !== false;
+  const fallbackColor = dark ? '#58a6ff' : '#0969da';
   const background = dark ? '#0d1117' : '#ffffff';
   const badgeBg = dark ? '#30363d' : '#eaeef2';
   const badgeStroke = dark ? '#484f58' : '#d0d7de';
@@ -20,20 +43,22 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
   const width = Math.ceil(layout.width + laneMargin);
   const height = Math.ceil(layout.height);
 
-  const colors = Array.from(new Set(layout.edges.map((edge) => (dark ? edge.color : edge.colorLight))));
+  const colors = Array.from(
+    new Set(layout.edges.map((edge) => safeColor(dark ? edge.color : edge.colorLight, fallbackColor))),
+  );
   const markerIds = new Map(colors.map((color, index) => [color, `arrow-${index}`]));
   const markersMarkup = colors
     .map((color) => {
       const id = markerIds.get(color) as string;
-      return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 0.8 L 7.2 4 L 0 7.2 z" fill="${color}"/></marker>`;
+      return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 0.8 L 7.2 4 L 0 7.2 z" fill="${escapeXml(color)}"/></marker>`;
     })
     .join('');
 
   const edgesMarkup = layout.edges
     .map((edge) => {
-      const color = dark ? edge.color : edge.colorLight;
+      const color = safeColor(dark ? edge.color : edge.colorLight, fallbackColor);
       const marker = markerIds.get(color) ?? 'arrow-0';
-      return `<path d="${edge.path}" fill="none" stroke="${color}" stroke-width="${edge.kind === 'straight' ? 2 : 1.75}" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" marker-end="url(#${marker})"/>`;
+      return `<path d="${escapeXml(edge.path)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${edge.kind === 'straight' ? 2 : 1.75}" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" marker-end="url(#${marker})"/>`;
     })
     .join('');
 
@@ -41,8 +66,8 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
     .map((node) => {
       const x = node.x;
       const y = node.y;
-      const authorColor = dark ? node.color : node.colorLight;
-      const railColor = dark ? node.railColor : node.railColorLight;
+      const authorColor = safeColor(dark ? node.color : node.colorLight, fallbackColor);
+      const railColor = safeColor(dark ? node.railColor : node.railColorLight, fallbackColor);
       const radius = 10;
       const initialsText = initials(node.authorName);
 
@@ -116,8 +141,12 @@ export async function exportPng(layout: GraphLayout, scale = 2, dark = true): Pr
       image.src = url;
     });
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.floor((image.width || layout.width + 190) * scale));
-    canvas.height = Math.max(1, Math.floor((image.height || layout.height) * scale));
+    const rawW = image.width || layout.width + 190;
+    const rawH = image.height || layout.height;
+    const MAX_CANVAS_DIM = 8192;
+    const safeScale = Math.min(scale, MAX_CANVAS_DIM / Math.max(1, rawW), MAX_CANVAS_DIM / Math.max(1, rawH));
+    canvas.width = Math.max(1, Math.floor(rawW * safeScale));
+    canvas.height = Math.max(1, Math.floor(rawH * safeScale));
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Canvas 2D is unavailable.');
     context.fillStyle = dark ? '#0d1117' : '#ffffff';

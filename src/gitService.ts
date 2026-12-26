@@ -26,17 +26,46 @@ export interface RepoInfo {
 }
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+const MAX_DIFF_BLOB_BYTES = 2 * 1024 * 1024;
+const SAFE_GIT_CONFIG = [
+  '--no-pager',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'diff.external=',
+  '-c',
+  'protocol.ext.allow=never',
+];
 
 function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, maxBuffer: MAX_BUFFER, timeout, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) {
-        const detail = (stderr || error.message || 'git command failed').trim();
-        reject(new Error(detail.length > 400 ? `${detail.slice(0, 400)}…` : detail));
-        return;
-      }
-      resolve(stdout);
-    });
+    execFile(
+      'git',
+      [...SAFE_GIT_CONFIG, ...args],
+      {
+        cwd,
+        maxBuffer: MAX_BUFFER,
+        timeout,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_PAGER: 'cat',
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = (stderr || error.message || 'git command failed').trim();
+          reject(new Error(detail.length > 400 ? `${detail.slice(0, 400)}…` : detail));
+          return;
+        }
+        resolve(stdout);
+      },
+    );
   });
 }
 
@@ -234,8 +263,8 @@ function assertRev(value: string): void {
     throw new Error('Invalid revision.');
   }
   // Allow Unicode letters (e.g. Turkish branch names like `özellik/giriş`) while
-  // rejecting whitespace, control chars and git rev-syntax metacharacters.
-  if (hasControlOrSpace(value) || /[~:?*[]/.test(value)) throw new Error('Invalid revision.');
+  // rejecting whitespace, control chars and git rev-syntax metacharacters (incl. `^`).
+  if (hasControlOrSpace(value) || /[~^:?*[]/.test(value)) throw new Error('Invalid revision.');
 }
 
 function assertBranchName(value: string): void {
@@ -400,8 +429,21 @@ export async function cherryPick(repoPath: string, sha: string): Promise<string>
 
 export async function showFileContent(repoPath: string, revision: string, path: string): Promise<string> {
   if (!revision) return '';
+  if (!SHA_RE.test(revision)) return '';
+  if (!path || path.startsWith('\0') || path.includes('\0')) return '';
   try {
-    return await execGit(repoPath, ['show', `${revision}:${path}`]);
+    const sizeRaw = await execGit(repoPath, ['cat-file', '-s', '--end-of-options', `${revision}:${path}`]);
+    const size = Number(sizeRaw.trim());
+    if (Number.isFinite(size) && size > MAX_DIFF_BLOB_BYTES) {
+      return `File too large to preview in diff (${Math.round(size / 1024)} KB, limit ${Math.round(MAX_DIFF_BLOB_BYTES / 1024)} KB).`;
+    }
+    return await execGit(repoPath, [
+      'show',
+      '--no-textconv',
+      '--no-ext-diff',
+      '--end-of-options',
+      `${revision}:${path}`,
+    ]);
   } catch {
     return '';
   }

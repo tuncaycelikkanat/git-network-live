@@ -215,11 +215,17 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
       current = firstParentSha ? bySha.get(firstParentSha) : undefined;
     }
     const xs = shas.map((sha) => xBySha.get(sha) ?? 0);
+    let minX = xs[0] ?? 0;
+    let maxX = xs[0] ?? 0;
+    for (let i = 1; i < xs.length; i += 1) {
+      if (xs[i] < minX) minX = xs[i];
+      if (xs[i] > maxX) maxX = xs[i];
+    }
     chains.push({
       id,
       shas,
-      minX: Math.min(...xs),
-      maxX: Math.max(...xs),
+      minX,
+      maxX,
       priority: refPriority(start.refs),
       label: primaryRefLabel(start.refs),
     });
