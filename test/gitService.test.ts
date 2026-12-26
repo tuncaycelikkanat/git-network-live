@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -254,7 +254,7 @@ describe('pagination and repository info', () => {
     const head = commit(repo, 'base');
 
     const info = await getRepoInfo(repo);
-    expect(info).toMatchObject({ repoRoot: repo, headSha: head, branch: 'main', isRepo: true });
+    expect(info).toMatchObject({ repoRoot: realpathSync(repo), headSha: head, branch: 'main', isRepo: true });
 
     git(repo, 'checkout', '-q', '--detach', head);
     const detached = await getRepoInfo(repo);
