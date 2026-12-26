@@ -4,7 +4,21 @@ import type { RawCommit } from './gitService';
 export type Severity = 'error' | 'warn' | 'info';
 export type Confidence = 'certain' | 'likely' | 'heuristic';
 
-export type RuleId = 'clock-skew' | 'empty-commit' | 'noop-merge' | 'identity-split' | 'behind-stale' | 'upstream-gone';
+export type RuleId =
+  | 'clock-skew'
+  | 'empty-commit'
+  | 'noop-merge'
+  | 'identity-split'
+  | 'behind-stale'
+  | 'upstream-gone'
+  | 'merged-not-deleted'
+  | 'content-integrated';
+
+export interface RepoProfile {
+  name: 'gitflow' | 'trunk' | 'unknown';
+  confidence: Confidence;
+  why: string[];
+}
 
 export interface FindingEvidence {
   fact: string;
@@ -79,6 +93,7 @@ export interface HealthReport {
     default_branch: string | null;
     fetched_at: string | null;
   };
+  profile: RepoProfile;
   counts: Record<Severity, number>;
   top: Array<{ id: string; rule: RuleId; sev: Severity; conf: Confidence }>;
   skipped: SkippedRule[];
@@ -446,6 +461,103 @@ function checkRefHealth(snapshot: RepoSnapshot, staleDays: number, behindThresho
   return findings;
 }
 
+function checkBranchIntegration(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>): Finding[] {
+  if (!snapshot.defaultBranch) return [];
+  const defaultRef =
+    snapshot.refs.find((r) => r.kind === 'local' && r.name === snapshot.defaultBranch) ??
+    snapshot.refs.find((r) => r.kind === 'remote' && r.name === `origin/${snapshot.defaultBranch}`);
+  if (!defaultRef) return [];
+
+  // Iterative BFS from default branch tip to collect reachable SHAs and their trees (O(V+E)).
+  const reachable = new Set<string>();
+  const defaultTrees = new Set<string>();
+  const queue: string[] = [defaultRef.sha];
+  while (queue.length > 0) {
+    const sha = queue.pop()!;
+    if (reachable.has(sha)) continue;
+    reachable.add(sha);
+    const c = bySha.get(sha);
+    if (!c) continue;
+    if (c.tree) defaultTrees.add(c.tree);
+    for (const p of c.parents) {
+      if (!reachable.has(p)) queue.push(p);
+    }
+  }
+
+  const findings: Finding[] = [];
+  for (const ref of snapshot.refs) {
+    if (ref.kind !== 'local') continue;
+    if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
+
+    if (reachable.has(ref.sha)) {
+      findings.push({
+        id: stableFindingId('merged-not-deleted', [ref.name, ref.sha]),
+        rule: 'merged-not-deleted',
+        sev: 'info',
+        conf: 'certain',
+        summary: 'Local branch tip is already merged into the default branch',
+        evidence: [{ fact: 'ancestor_of_default', sha: ref.sha.slice(0, 8) }],
+        untrusted: { branch: sanitizeUntrusted(ref.name) },
+        benign: ['kept intentionally for reference or ongoing work'],
+        fix: {
+          risk: 'local_write',
+          needs_human: true,
+          hint: 'verify before deleting the local branch',
+        },
+      });
+      continue;
+    }
+
+    const tipCommit = bySha.get(ref.sha);
+    if (tipCommit?.tree && defaultTrees.has(tipCommit.tree)) {
+      findings.push({
+        id: stableFindingId('content-integrated', [ref.name, ref.sha]),
+        rule: 'content-integrated',
+        sev: 'info',
+        conf: 'certain',
+        summary: 'Branch content already matches a commit tree on the default branch',
+        evidence: [{ fact: 'tree_in_default_history', sha: ref.sha.slice(0, 8) }],
+        untrusted: { branch: sanitizeUntrusted(ref.name) },
+        benign: ['squash-merged or rebased into default branch'],
+        fix: {
+          risk: 'local_write',
+          needs_human: true,
+          hint: 'confirm squash merge completed before removing the branch',
+        },
+      });
+    }
+  }
+  return findings;
+}
+
+export function detectProfile(snapshot: RepoSnapshot): RepoProfile {
+  const localRefs = snapshot.refs.filter((r) => r.kind === 'local');
+  const hasMain =
+    localRefs.some((r) => r.name === 'main' || r.name === 'master') ||
+    snapshot.refs.some((r) => r.kind === 'remote' && (r.name === 'origin/main' || r.name === 'origin/master'));
+  const developRef =
+    localRefs.find((r) => r.name === 'develop') ??
+    snapshot.refs.find((r) => r.kind === 'remote' && r.name === 'origin/develop');
+
+  const ninetyDaysMs = 90 * DAY_MS;
+  if (hasMain && developRef && snapshot.nowMs - developRef.committerDate <= ninetyDaysMs) {
+    const why = ['main/master present', 'develop active within 90d'];
+    if (localRefs.some((r) => r.name.startsWith('release/') || r.name.startsWith('hotfix/'))) {
+      why.push('release/hotfix branches present');
+    }
+    return { name: 'gitflow', confidence: 'likely', why };
+  }
+
+  if (snapshot.defaultBranch && snapshot.commits.length > 0) {
+    const why = [`default branch ${sanitizeUntrusted(snapshot.defaultBranch, 40)} present`];
+    if (!developRef) why.push('no develop branch');
+    else why.push('develop inactive >90d');
+    return { name: 'trunk', confidence: 'likely', why };
+  }
+
+  return { name: 'unknown', confidence: 'heuristic', why: ['insufficient branch/history signal'] };
+}
+
 export function sortFindings(findings: Finding[]): Finding[] {
   return [...findings].sort(
     (a, b) =>
@@ -500,6 +612,15 @@ export function analyzeSnapshot(
     );
   }
 
+  if (snapshot.shallow) {
+    skipped.push({ rule: 'merged-not-deleted', why: 'shallow_clone' });
+    skipped.push({ rule: 'content-integrated', why: 'shallow_clone' });
+  } else if (!disabled.has('merged-not-deleted') || !disabled.has('content-integrated')) {
+    for (const f of checkBranchIntegration(snapshot, bySha)) {
+      if (!disabled.has(f.rule)) findings.push(f);
+    }
+  }
+
   return { findings: sortFindings(findings), skipped };
 }
 
@@ -517,6 +638,7 @@ export function buildHealthReport(snapshot: RepoSnapshot, findings: Finding[], s
       default_branch: snapshot.defaultBranch,
       fetched_at: snapshot.fetchedAt ?? null,
     },
+    profile: detectProfile(snapshot),
     counts,
     top: sorted.slice(0, 5).map((f) => ({ id: f.id, rule: f.rule, sev: f.sev, conf: f.conf })),
     skipped,
