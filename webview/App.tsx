@@ -566,7 +566,13 @@ export function App() {
             fullscreen={fullscreen}
             loadMoreStep={config?.loadMoreStep ?? 250}
           />
-          <Minimap layout={layout} viewport={viewport} viewSize={canvasSize} onViewportChange={updateViewport} />
+          <Minimap
+            layout={layout}
+            viewport={viewport}
+            viewSize={canvasSize}
+            dark={theme === 'dark'}
+            onViewportChange={updateViewport}
+          />
         </div>
       </div>
 

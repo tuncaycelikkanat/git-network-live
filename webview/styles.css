@@ -623,13 +623,19 @@ body.is-fullscreen .app {
 
 .minimap {
   flex: none;
-  height: 108px;
-  padding: 5px 10px 8px;
+  height: 112px;
+  padding: 6px 10px 8px;
   background: var(--panel);
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+}
+
+.minimap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .minimap-label {
@@ -639,11 +645,20 @@ body.is-fullscreen .app {
   color: var(--muted);
 }
 
+.minimap-meta {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .minimap-svg {
   width: 100%;
-  height: 78px;
+  height: 82px;
   cursor: crosshair;
   touch-action: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 
 /* ---------- drawer ---------- */
