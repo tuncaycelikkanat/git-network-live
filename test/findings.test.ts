@@ -3,6 +3,7 @@ import type { RawCommit } from '../src/gitService';
 import {
   analyzeSnapshot,
   buildHealthReport,
+  detectProfile,
   meetsSeverity,
   paginateFindings,
   sanitizeUntrusted,
@@ -206,5 +207,57 @@ describe('findings rules', () => {
     const onlyWarn = paginateFindings(findings, { minSeverity: 'warn' });
     expect(onlyWarn.items).toHaveLength(1);
     expect(onlyWarn.items[0].rule).toBe('noop-merge');
+  });
+
+  it('detects gitflow, trunk and unknown profiles accurately', () => {
+    const gitflow = detectProfile(
+      snapshot({
+        refs: [
+          { name: 'main', kind: 'local', sha: '1'.repeat(40), committerDate: BASE_TIME },
+          { name: 'develop', kind: 'local', sha: '2'.repeat(40), committerDate: BASE_TIME },
+          { name: 'release/1.0', kind: 'local', sha: '3'.repeat(40), committerDate: BASE_TIME },
+        ],
+        commits: [commit({ sha: '1'.repeat(40) })],
+      }),
+    );
+    expect(gitflow.name).toBe('gitflow');
+    expect(gitflow.confidence).toBe('likely');
+
+    const trunk = detectProfile(
+      snapshot({
+        refs: [{ name: 'main', kind: 'local', sha: '1'.repeat(40), committerDate: BASE_TIME }],
+        commits: [commit({ sha: '1'.repeat(40) })],
+      }),
+    );
+    expect(trunk.name).toBe('trunk');
+
+    const unknown = detectProfile(snapshot({ defaultBranch: null, refs: [], commits: [] }));
+    expect(unknown.name).toBe('unknown');
+    expect(unknown.confidence).toBe('heuristic');
+  });
+
+  it('detects merged-not-deleted and content-integrated (squash) branches via O(V+E) BFS', () => {
+    const base = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const mainTip = commit({ sha: 'b'.repeat(40), parents: [base.sha], tree: '2'.repeat(40) });
+    // Separate unmerged commit whose tree matches mainTip (squash-merged!)
+    const squashedTip = commit({ sha: 'c'.repeat(40), parents: [base.sha], tree: '2'.repeat(40) });
+    const activeTip = commit({ sha: 'd'.repeat(40), parents: [mainTip.sha], tree: '3'.repeat(40) });
+
+    const snap = snapshot({
+      commits: [base, mainTip, squashedTip, activeTip],
+      totalCommits: 4,
+      refs: [
+        { name: 'main', kind: 'local', sha: mainTip.sha, committerDate: BASE_TIME },
+        { name: 'feat/merged', kind: 'local', sha: base.sha, committerDate: BASE_TIME },
+        { name: 'feat/squashed', kind: 'local', sha: squashedTip.sha, committerDate: BASE_TIME },
+        { name: 'feat/active', kind: 'local', sha: activeTip.sha, committerDate: BASE_TIME },
+      ],
+    });
+
+    const { findings } = analyzeSnapshot(snap);
+    expect(findings.filter((f) => f.rule === 'merged-not-deleted')).toHaveLength(1);
+    expect(findings.filter((f) => f.rule === 'merged-not-deleted')[0].untrusted.branch).toBe('feat/merged');
+    expect(findings.filter((f) => f.rule === 'content-integrated')).toHaveLength(1);
+    expect(findings.filter((f) => f.rule === 'content-integrated')[0].untrusted.branch).toBe('feat/squashed');
   });
 });
