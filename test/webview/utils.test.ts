@@ -4,7 +4,6 @@ import {
   EMPTY_TREE,
   blobToBase64,
   clamp,
-  downloadBlob,
   formatDate,
   initials,
   relativeDate,
@@ -49,12 +48,13 @@ describe('utils', () => {
     const at = (iso: string) => new Date(iso).getTime();
 
     expect(relativeDate(at('2026-03-01T11:59:59.000Z'))).toBe('just now');
-    expect(relativeDate(at('2026-03-01T11:55:00.000Z'))).toBe('5 m ago');
-    expect(relativeDate(at('2026-03-01T10:00:00.000Z'))).toBe('2 h ago');
-    expect(relativeDate(at('2026-02-26T12:00:00.000Z'))).toBe('3 d ago');
-    expect(relativeDate(at('2025-12-15T12:00:00.000Z'))).toBe('2 mo ago');
-    expect(relativeDate(at('2024-03-01T12:00:00.000Z'))).toBe('2 y ago');
-    expect(relativeDate(at('2026-03-01T12:00:01.000Z'))).toBe('scheduled just now');
+    expect(relativeDate(at('2026-03-01T11:55:00.000Z'))).toBe('5m ago');
+    expect(relativeDate(at('2026-03-01T10:00:00.000Z'))).toBe('2h ago');
+    expect(relativeDate(at('2026-02-26T12:00:00.000Z'))).toBe('3d ago');
+    expect(relativeDate(at('2025-12-15T12:00:00.000Z'))).toBe('2mo ago');
+    expect(relativeDate(at('2024-03-01T12:00:00.000Z'))).toBe('2y ago');
+    expect(relativeDate(at('2026-03-01T12:00:01.000Z'))).toBe('just now');
+    expect(relativeDate(at('2026-03-01T12:05:00.000Z'))).toBe('in 5m');
   });
 
   it('clamps values inside, below and above a range', () => {
@@ -71,32 +71,6 @@ describe('utils', () => {
     expect(statusLabel('R')).toBe('Renamed');
     expect(statusLabel('C')).toBe('Copied');
     expect(statusLabel('X' as FileChangeStatus)).toBe('X');
-  });
-
-  it('downloads a blob with a filename and revokes the object URL later', () => {
-    vi.useFakeTimers();
-    const createObjectURL = vi.fn(() => 'blob:test');
-    const revokeObjectURL = vi.fn();
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
-    const anchor = document.createElement('a');
-    const click = vi.spyOn(anchor, 'click').mockImplementation(() => {});
-    const remove = vi.spyOn(anchor, 'remove').mockImplementation(() => {});
-    const createElement = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
-      tag === 'a' ? anchor : createElement(tag),
-    );
-
-    downloadBlob(new Blob(['x'], { type: 'text/plain' }), 'graph.svg');
-
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(anchor.href).toBe('blob:test');
-    expect(anchor.download).toBe('graph.svg');
-    expect(remove).toHaveBeenCalledTimes(1);
-
-    vi.advanceTimersByTime(1000);
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test');
   });
 
   it('exports the well-known empty tree constant', () => {

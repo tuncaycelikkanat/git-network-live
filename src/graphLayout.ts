@@ -97,7 +97,7 @@ export interface GraphLayout {
   compressedGapCount: number;
 }
 
-const DEFAULT_MIN_SLOT = 34;
+const DEFAULT_MIN_SLOT = 40;
 const DEFAULT_PX_PER_SECOND = 0.011;
 const DEFAULT_MAX_GAP_SECONDS = 3600;
 const DEFAULT_LANE_HEIGHT = 64;

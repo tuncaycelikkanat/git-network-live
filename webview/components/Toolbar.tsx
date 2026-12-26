@@ -1,4 +1,20 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LayoutMode } from '../../src/graphLayout';
+import {
+  ArrowRightEndIcon,
+  CheckIcon,
+  CollapseIcon,
+  DownloadIcon,
+  ExpandIcon,
+  FilterIcon,
+  MapIcon,
+  MoreIcon,
+  RefreshIcon,
+  SearchIcon,
+  SidebarIcon,
+  SlidersIcon,
+  TagIcon,
+} from './Icons';
 
 export type LabelMode = 'on' | 'hover' | 'off';
 
@@ -11,6 +27,7 @@ export interface AuthorOption {
 
 export interface ToolbarProps {
   search: string;
+  searchInputRef?: { current: HTMLInputElement | null };
   onSearchChange: (value: string) => void;
   authors: AuthorOption[];
   authorFilter: Set<string>;
@@ -33,18 +50,24 @@ export interface ToolbarProps {
   lastUpdate: number | null;
   showFilters: boolean;
   onToggleFilters: () => void;
+  onCloseFilters?: () => void;
   layoutMode?: LayoutMode;
   onLayoutModeChange?: (mode: LayoutMode) => void;
   labelMode?: LabelMode;
   onLabelModeChange?: (mode: LabelMode) => void;
   showTags?: boolean;
   onToggleTags?: () => void;
+  showAuthors?: boolean;
+  onToggleAuthors?: () => void;
+  showMinimap?: boolean;
+  onToggleMinimap?: () => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
 
 export function Toolbar({
   search,
+  searchInputRef,
   onSearchChange,
   authors,
   authorFilter,
@@ -67,200 +90,361 @@ export function Toolbar({
   lastUpdate,
   showFilters,
   onToggleFilters,
+  onCloseFilters,
   layoutMode = 'branch',
   onLayoutModeChange,
   labelMode = 'on',
   onLabelModeChange,
   showTags = true,
   onToggleTags,
+  showAuthors = true,
+  onToggleAuthors,
+  showMinimap = true,
+  onToggleMinimap,
   fullscreen = false,
   onToggleFullscreen,
 }: ToolbarProps) {
+  const [openMenu, setOpenMenu] = useState<'view' | 'more' | null>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+
   const filterCount = authorFilter.size + branchFilter.size + (dateFrom || dateTo ? 1 : 0);
   const visibleBranches = branches.slice(0, 400);
+  const statusTitle = lastUpdate
+    ? `${live ? 'Watching repository' : 'Paused'} · updated ${new Date(lastUpdate).toLocaleTimeString()}`
+    : live
+      ? 'Watching repository'
+      : 'Paused';
+
+  useEffect(() => {
+    if (!showFilters && !openMenu) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenu(null);
+        onCloseFilters?.();
+      }
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (toolbarRef.current && !toolbarRef.current.contains(event.target as Node)) {
+        setOpenMenu(null);
+        if (showFilters) onCloseFilters?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onMouseDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onMouseDown, true);
+    };
+  }, [showFilters, openMenu, onCloseFilters]);
+
+  const toggleMenu = (menu: 'view' | 'more') => {
+    if (showFilters) onCloseFilters?.();
+    setOpenMenu((prev) => (prev === menu ? null : menu));
+  };
 
   return (
-    <div className="toolbar">
-      <div className="brand">
-        <div className="brand-mark">⌥</div>
-        <div className="brand-text">
-          <div className="brand-title">Git Network Live</div>
-          <div className="live-row">
-            <span className={`live-dot ${live ? 'on' : ''}`} />
-            <span className="live-label">{live ? 'LIVE' : 'PAUSED'}</span>
-            <span className="muted">
-              {lastUpdate ? `updated ${new Date(lastUpdate).toLocaleTimeString()}` : 'starting…'}
-            </span>
-          </div>
-        </div>
-      </div>
+    <div ref={toolbarRef} className="toolbar">
+      {onToggleAuthors && (
+        <button
+          type="button"
+          className={`btn icon-only ${showAuthors ? 'active' : ''}`}
+          onClick={onToggleAuthors}
+          aria-pressed={showAuthors}
+          aria-label="Toggle authors sidebar"
+          title="Toggle authors sidebar"
+        >
+          <SidebarIcon />
+        </button>
+      )}
+
+      <span className="status-indicator" title={statusTitle} aria-label={statusTitle}>
+        <span className={`live-dot ${live ? 'on' : ''}`} />
+      </span>
 
       <div className="search-wrap">
-        <span className="search-icon">⌕</span>
+        <span className="search-icon">
+          <SearchIcon />
+        </span>
         <input
+          ref={searchInputRef as unknown as undefined}
           className="search-input"
           type="search"
+          aria-label="Search commits"
           value={search}
-          placeholder="Search SHA, message, author, ref…"
+          placeholder="Search commits… (/)"
           onInput={(event) => onSearchChange((event.target as HTMLInputElement).value)}
           spellcheck={false}
         />
       </div>
+
+      <div className="toolbar-spacer" />
 
       {onLayoutModeChange && (
         <div className="mode-toggle" role="group" aria-label="Graph layout mode">
           <button
             type="button"
             className={layoutMode === 'branch' ? 'active' : ''}
+            aria-pressed={layoutMode === 'branch'}
             onClick={() => onLayoutModeChange('branch')}
-            title="GitHub-style branch rails with author-colored nodes"
+            title="Branch layout"
           >
             Branch
           </button>
           <button
             type="button"
             className={layoutMode === 'author' ? 'active' : ''}
+            aria-pressed={layoutMode === 'author'}
             onClick={() => onLayoutModeChange('author')}
-            title="Author swimlanes with parallel branch sub-lanes"
+            title="Author layout"
           >
             Author
           </button>
         </div>
       )}
 
-      {onLabelModeChange && (
-        <div className="mode-toggle" role="group" aria-label="Ref label display mode">
-          <button
-            type="button"
-            className={labelMode === 'on' ? 'active' : ''}
-            onClick={() => onLabelModeChange('on')}
-            title="Smart labels: top rail upward, lower rails downward"
-          >
-            Labels
-          </button>
-          <button
-            type="button"
-            className={labelMode === 'hover' ? 'active' : ''}
-            onClick={() => onLabelModeChange('hover')}
-            title="Compact dots; show horizontal names on hover"
-          >
-            Hover
-          </button>
-          <button
-            type="button"
-            className={labelMode === 'off' ? 'active' : ''}
-            onClick={() => onLabelModeChange('off')}
-            title="Hide all branch and tag labels"
-          >
-            Off
-          </button>
-        </div>
-      )}
-
-      {onToggleTags && (
+      <div className="popover-anchor">
         <button
           type="button"
-          className={`btn tag-toggle ${showTags ? 'active' : ''}`}
-          onClick={onToggleTags}
-          title={showTags ? 'Hide version tags' : 'Show version tags'}
+          className={`btn outline ${filterCount > 0 || showFilters ? 'active' : ''}`}
+          aria-expanded={showFilters}
+          aria-label="Filters"
+          onClick={() => {
+            setOpenMenu(null);
+            onToggleFilters();
+          }}
         >
-          ◆ Tags
+          <FilterIcon />
+          <span>Filters</span>
+          {filterCount > 0 && <span className="count-badge">{filterCount}</span>}
         </button>
-      )}
 
-      <button className={`chip-button ${filterCount > 0 ? 'active' : ''}`} onClick={onToggleFilters}>
-        Filters
-        {filterCount > 0 && <span className="count-badge">{filterCount}</span>}
+        {showFilters && (
+          <div className="filter-panel" role="dialog" aria-label="Filters">
+            <div className="filter-head">
+              <span>Filters</span>
+              <button type="button" className="btn tiny outline" onClick={onResetFilters}>
+                Reset
+              </button>
+            </div>
+
+            <div className="filter-group">
+              <div className="section-label">Authors</div>
+              <div className="filter-list">
+                {authors.map((author) => (
+                  <label key={author.key} className="filter-row">
+                    <input
+                      type="checkbox"
+                      checked={authorFilter.has(author.key)}
+                      onChange={() => onToggleAuthor(author.key)}
+                    />
+                    <span className="mini-dot" style={{ background: author.color }} />
+                    <span className="filter-name">{author.name}</span>
+                    <span className="filter-count">{author.count}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="filter-group">
+              <div className="section-label">Refs</div>
+              <div className="filter-list">
+                {visibleBranches.map((branch) => (
+                  <label key={branch} className="filter-row">
+                    <input type="checkbox" checked={branchFilter.has(branch)} onChange={() => onToggleBranch(branch)} />
+                    <span className="filter-name">{branch}</span>
+                  </label>
+                ))}
+              </div>
+              {branches.length > visibleBranches.length && (
+                <div className="filter-note">+{branches.length - visibleBranches.length} more refs</div>
+              )}
+            </div>
+
+            <div className="filter-group">
+              <div className="section-label">Date range</div>
+              <div className="date-row">
+                <input
+                  type="date"
+                  aria-label="From date"
+                  value={dateFrom}
+                  onChange={(event) => onDateFrom((event.target as HTMLInputElement).value)}
+                />
+                <span className="muted">–</span>
+                <input
+                  type="date"
+                  aria-label="To date"
+                  value={dateTo}
+                  onChange={(event) => onDateTo((event.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            <div className="filter-footer">
+              {loadedCommits} of {totalCommits} commits
+            </div>
+          </div>
+        )}
+      </div>
+
+      <span className="toolbar-sep" aria-hidden="true" />
+
+      <button type="button" className="btn" onClick={onFetch} title="Fetch all remotes and prune">
+        <RefreshIcon />
+        <span>Fetch</span>
       </button>
 
-      <div className="toolbar-spacer" />
+      <button type="button" className="btn" onClick={onFocusLatest} title="Jump to latest commit (0)">
+        <ArrowRightEndIcon />
+        <span>Latest</span>
+      </button>
 
-      <button className="btn" onClick={onFetch} title="Fetch all remotes and prune">
-        Fetch all
-      </button>
-      <button className="btn" onClick={onFocusLatest} title="Scroll to the newest commit">
-        Latest
-      </button>
-      <button className="btn" onClick={onExportSvg} title="Export graph as SVG">
-        SVG
-      </button>
-      <button className="btn" onClick={onExportPng} title="Export graph as PNG">
-        PNG
-      </button>
-      {onToggleFullscreen && (
+      <div className="popover-anchor">
         <button
-          className={`btn ${fullscreen ? 'active' : ''}`}
-          onClick={onToggleFullscreen}
-          title={fullscreen ? 'Exit full screen' : 'Full screen'}
+          type="button"
+          className={`btn icon-only ${openMenu === 'view' ? 'active' : ''}`}
+          aria-expanded={openMenu === 'view'}
+          aria-label="View options"
+          title="View options"
+          onClick={() => toggleMenu('view')}
         >
-          {fullscreen ? '⤡' : '⛶'} Full
+          <SlidersIcon />
         </button>
-      )}
 
-      {showFilters && (
-        <div className="filter-panel">
-          <div className="filter-head">
-            <span>Filters</span>
-            <button className="btn tiny" onClick={onResetFilters}>
-              Reset
-            </button>
-          </div>
+        {openMenu === 'view' && (
+          <div className="popover-menu" role="menu" aria-label="View options">
+            {onLabelModeChange && (
+              <>
+                <div className="popover-section-label">Ref labels</div>
+                {(['on', 'hover', 'off'] as LabelMode[]).map((mode) => {
+                  const label = mode === 'on' ? 'Always show' : mode === 'hover' ? 'On hover' : 'Hidden';
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={labelMode === mode}
+                      className="popover-item"
+                      onClick={() => {
+                        onLabelModeChange(mode);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{label}</span>
+                      {labelMode === mode && <CheckIcon />}
+                    </button>
+                  );
+                })}
+                <div className="popover-sep" />
+              </>
+            )}
 
-          <div className="filter-group">
-            <div className="filter-label">Developers</div>
-            <div className="filter-list">
-              {authors.map((author) => (
-                <label key={author.key} className="filter-row">
-                  <input
-                    type="checkbox"
-                    checked={authorFilter.has(author.key)}
-                    onChange={() => onToggleAuthor(author.key)}
-                  />
-                  <span className="mini-dot" style={{ background: author.color }} />
-                  <span className="filter-name">{author.name}</span>
-                  <span className="filter-count">{author.count}</span>
-                </label>
-              ))}
-            </div>
-          </div>
+            {onToggleTags && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showTags}
+                className="popover-item"
+                onClick={() => {
+                  onToggleTags();
+                  setOpenMenu(null);
+                }}
+              >
+                <span className="popover-item-left">
+                  <TagIcon />
+                  <span>Show tags</span>
+                </span>
+                {showTags && <CheckIcon />}
+              </button>
+            )}
 
-          <div className="filter-group">
-            <div className="filter-label">Branches / tags</div>
-            <div className="filter-list">
-              {visibleBranches.map((branch) => (
-                <label key={branch} className="filter-row">
-                  <input type="checkbox" checked={branchFilter.has(branch)} onChange={() => onToggleBranch(branch)} />
-                  <span className="filter-name">{branch}</span>
-                </label>
-              ))}
-            </div>
-            {branches.length > visibleBranches.length && (
-              <div className="filter-note">+{branches.length - visibleBranches.length} more refs</div>
+            {onToggleMinimap && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={showMinimap}
+                className="popover-item"
+                onClick={() => {
+                  onToggleMinimap();
+                  setOpenMenu(null);
+                }}
+              >
+                <span className="popover-item-left">
+                  <MapIcon />
+                  <span>Minimap</span>
+                </span>
+                <span className="popover-item-left">
+                  {showMinimap && <CheckIcon />}
+                  <span className="kbd">M</span>
+                </span>
+              </button>
+            )}
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                role="menuitem"
+                className="popover-item"
+                onClick={() => {
+                  onToggleFullscreen();
+                  setOpenMenu(null);
+                }}
+              >
+                <span className="popover-item-left">
+                  {fullscreen ? <CollapseIcon /> : <ExpandIcon />}
+                  <span>{fullscreen ? 'Exit full screen' : 'Full screen'}</span>
+                </span>
+              </button>
             )}
           </div>
+        )}
+      </div>
 
-          <div className="filter-group">
-            <div className="filter-label">Date range</div>
-            <div className="date-row">
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(event) => onDateFrom((event.target as HTMLInputElement).value)}
-              />
-              <span className="muted">→</span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(event) => onDateTo((event.target as HTMLInputElement).value)}
-              />
-            </div>
-          </div>
+      <div className="popover-anchor">
+        <button
+          type="button"
+          className={`btn icon-only ${openMenu === 'more' ? 'active' : ''}`}
+          aria-expanded={openMenu === 'more'}
+          aria-label="More actions"
+          title="Export and more"
+          onClick={() => toggleMenu('more')}
+        >
+          <MoreIcon />
+        </button>
 
-          <div className="filter-footer">
-            Showing {loadedCommits}/{totalCommits} commits loaded
+        {openMenu === 'more' && (
+          <div className="popover-menu" role="menu" aria-label="Export actions">
+            <div className="popover-section-label">Export</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="popover-item"
+              onClick={() => {
+                onExportSvg();
+                setOpenMenu(null);
+              }}
+            >
+              <span className="popover-item-left">
+                <DownloadIcon />
+                <span>Export SVG</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="popover-item"
+              onClick={() => {
+                onExportPng();
+                setOpenMenu(null);
+              }}
+            >
+              <span className="popover-item-left">
+                <DownloadIcon />
+                <span>Export PNG</span>
+              </span>
+            </button>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

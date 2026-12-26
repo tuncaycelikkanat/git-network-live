@@ -1,4 +1,5 @@
 import type { GraphLayout } from '../src/graphLayout';
+import { estimateBadgeLength, EXPORT_LANE_MARGIN, getGraphPalette, GRAPH_FONT_FAMILY } from './theme';
 import { initials } from './utils';
 
 function stripXmlControlChars(value: string): string {
@@ -33,13 +34,9 @@ function safeColor(value: string, fallback: string): string {
 
 export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}): string {
   const dark = options.dark !== false;
-  const fallbackColor = dark ? '#58a6ff' : '#0969da';
-  const background = dark ? '#0d1117' : '#ffffff';
-  const badgeBg = dark ? '#30363d' : '#eaeef2';
-  const badgeStroke = dark ? '#484f58' : '#d0d7de';
-  const text = dark ? '#e6edf3' : '#24292f';
-  const muted = dark ? '#8b949e' : '#57606a';
-  const laneMargin = 190;
+  const palette = getGraphPalette(dark);
+  const fallbackColor = palette.accent;
+  const laneMargin = EXPORT_LANE_MARGIN;
   const width = Math.ceil(layout.width + laneMargin);
   const height = Math.ceil(layout.height);
 
@@ -50,15 +47,35 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
   const markersMarkup = colors
     .map((color) => {
       const id = markerIds.get(color) as string;
-      return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M 0 0.8 L 7.2 4 L 0 7.2 z" fill="${escapeXml(color)}"/></marker>`;
+      return `<marker id="${id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 1 L 7 4 L 0 7 z" fill="${escapeXml(color)}"/></marker>`;
     })
     .join('');
+
+  const guidesMarkup =
+    layout.mode === 'author'
+      ? layout.lanes
+          .map((lane) => {
+            const yStart = lane.yStart ?? lane.index * layout.laneHeight;
+            const bandH = lane.height ?? layout.laneHeight;
+            const band =
+              lane.index % 2 === 1
+                ? `<rect x="0" y="${yStart}" width="${layout.width}" height="${bandH}" fill="${palette.bandEven}"/>`
+                : '';
+            return `${band}<line x1="0" y1="${yStart + bandH}" x2="${layout.width}" y2="${yStart + bandH}" stroke="${palette.railGuide}" stroke-width="1"/>`;
+          })
+          .join('')
+      : layout.rails
+          .map(
+            (rail) =>
+              `<line x1="0" y1="${rail.y}" x2="${layout.width}" y2="${rail.y}" stroke="${palette.railGuide}" stroke-width="1" stroke-dasharray="2 6"/>`,
+          )
+          .join('');
 
   const edgesMarkup = layout.edges
     .map((edge) => {
       const color = safeColor(dark ? edge.color : edge.colorLight, fallbackColor);
       const marker = markerIds.get(color) ?? 'arrow-0';
-      return `<path d="${escapeXml(edge.path)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${edge.kind === 'straight' ? 2 : 1.75}" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" marker-end="url(#${marker})"/>`;
+      return `<path d="${escapeXml(edge.path)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${edge.kind === 'straight' ? 2 : 1.75}" stroke-linecap="round" stroke-linejoin="round" opacity="0.88" marker-end="url(#${marker})"/>`;
     })
     .join('');
 
@@ -76,53 +93,57 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
         .slice(0, 2)
         .map((ref, index) => {
           const isTag = node.refKinds?.[ref] === 'tag';
-          const display = isTag ? `◆ ${ref}` : ref;
-          const label = truncate(display, 28);
-          const badgeLen = Math.max(40, label.length * 5.8 + 14);
-          const ox = node.refs.length > 1 ? (index === 0 ? -15 : 15) : 0;
-          const fill = isTag ? (dark ? '#2d2412' : '#fff8c5') : badgeBg;
-          const stroke = isTag ? (dark ? '#d29922' : '#9a6700') : badgeStroke;
-          const fg = isTag ? (dark ? '#e3b341' : '#7a5200') : text;
+          const { display, pillLength } = estimateBadgeLength(ref);
+          const ox = node.refs.length > 1 ? (index === 0 ? -11 : 11) : 0;
+          const fill = isTag ? palette.tagBg : palette.badgeBg;
+          const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
+          const fg = isTag ? palette.tagFg : palette.badgeFg;
           if (hangUp) {
             const anchorY = -(radius + 6);
-            const midY = -(3.5 + badgeLen / 2);
-            return `<g transform="translate(${x + ox} ${y + anchorY})"><path d="M -3.5 -4 L 0 0 L 3.5 -4 Z" fill="${fill}" stroke="${isTag ? stroke : railColor}" stroke-width="0.9"/><rect x="-8.5" y="${-(3.5 + badgeLen)}" width="17" height="${badgeLen}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="0.95"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
+            const midY = -(pillLength / 2);
+            return `<g transform="translate(${x + ox} ${y + anchorY})"><line x1="0" y1="6" x2="0" y2="0" stroke="${isTag ? stroke : railColor}" stroke-width="1"/><rect x="-8" y="${-pillLength}" width="16" height="${pillLength}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="500" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(display)}</text></g>`;
           }
           const topY = radius + 6;
-          const midY = 3.5 + badgeLen / 2;
-          return `<g transform="translate(${x + ox} ${y + topY})"><path d="M -3.5 4 L 0 0 L 3.5 4 Z" fill="${fill}" stroke="${isTag ? stroke : railColor}" stroke-width="0.9"/><rect x="-8.5" y="3.5" width="17" height="${badgeLen}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="0.95"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
+          const midY = pillLength / 2;
+          return `<g transform="translate(${x + ox} ${y + topY})"><line x1="0" y1="-6" x2="0" y2="0" stroke="${isTag ? stroke : railColor}" stroke-width="1"/><rect x="-8" y="0" width="16" height="${pillLength}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="500" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(display)}</text></g>`;
         })
         .join('');
 
       return `<g>
-        ${node.isMerge ? `<circle cx="${x}" cy="${y}" r="${radius + 3.2}" fill="none" stroke="${authorColor}" stroke-width="1.35" opacity="0.85"/>` : ''}
-        <circle cx="${x}" cy="${y}" r="${radius}" fill="${background}" stroke="${authorColor}" stroke-width="${node.isMerge ? 2.4 : 2}"/>
-        <text x="${x}" y="${y + 0.5}" text-anchor="middle" dominant-baseline="central" font-size="8.5" font-weight="700" fill="${dark ? '#f0f6fc' : '#1f2328'}">${escapeXml(initialsText)}</text>
+        <circle cx="${x}" cy="${y}" r="${radius}" fill="${palette.bg}" stroke="${authorColor}" stroke-width="${node.isMerge ? 2.5 : 1.75}"/>
+        ${node.isMerge ? `<circle cx="${x}" cy="${y}" r="${radius - 2.6}" fill="none" stroke="${authorColor}" stroke-width="0.9" opacity="0.55"/>` : ''}
+        <text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-size="8" font-weight="600" fill="${palette.fgStrong}">${escapeXml(initialsText)}</text>
         ${badges}
       </g>`;
     })
     .join('');
 
+  const laneStep =
+    layout.mode === 'branch' && layout.lanes.length > 0
+      ? Math.min(30, Math.max(18, (height - 40) / layout.lanes.length))
+      : 30;
   const laneMarkup = layout.lanes
     .map((lane, index) => {
       const label = truncate(lane.name, 22);
       const yBase =
         layout.mode === 'author'
           ? (lane.yStart ?? index * layout.laneHeight) + (lane.height ?? layout.laneHeight) / 2
-          : 34 + index * 32;
-      const authorColor = dark ? lane.color : lane.colorLight;
-      return `<circle cx="18" cy="${yBase}" r="4.5" fill="${authorColor}"/>
-        <text x="30" y="${yBase + 3.5}" font-size="11" font-weight="600" fill="${text}">${escapeXml(label)}</text>
-        <text x="30" y="${yBase + 15}" font-size="9" fill="${muted}">${lane.commitCount} commits</text>`;
+          : 28 + index * laneStep;
+      const authorColor = safeColor(dark ? lane.color : lane.colorLight, fallbackColor);
+      const unit = lane.commitCount === 1 ? 'commit' : 'commits';
+      return `<circle cx="16" cy="${yBase}" r="4" fill="${escapeXml(authorColor)}"/>
+        <text x="28" y="${yBase - 1}" font-size="11" font-weight="500" fill="${palette.fgStrong}">${escapeXml(label)}</text>
+        <text x="28" y="${yBase + 11}" font-size="9" fill="${palette.muted}">${lane.commitCount} ${unit}</text>`;
     })
     .join('');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Segoe UI, Inter, system-ui, sans-serif">
-  <rect width="100%" height="100%" fill="${background}"/>
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${escapeXml(GRAPH_FONT_FAMILY)}">
+  <rect width="100%" height="100%" fill="${palette.bg}"/>
   <defs>${markersMarkup}</defs>
-  <line x1="${laneMargin - 12}" y1="0" x2="${laneMargin - 12}" y2="${height}" stroke="${dark ? '#30363d' : '#d0d7de'}"/>
+  <line x1="${laneMargin - 12}" y1="0" x2="${laneMargin - 12}" y2="${height}" stroke="${palette.border}"/>
   ${laneMarkup}
   <g transform="translate(${laneMargin} 0)">
+    ${guidesMarkup}
     ${edgesMarkup}
     ${nodeMarkup}
   </g>
@@ -137,23 +158,23 @@ export async function exportPng(layout: GraphLayout, scale = 2, dark = true): Pr
     const image = new Image();
     await new Promise<void>((resolve, reject) => {
       image.onload = () => resolve();
-      image.onerror = () => reject(new Error('SVG rasterisation failed.'));
+      image.onerror = () => reject(new Error('SVG rasterization failed'));
       image.src = url;
     });
     const canvas = document.createElement('canvas');
-    const rawW = image.width || layout.width + 190;
+    const rawW = image.width || layout.width + EXPORT_LANE_MARGIN;
     const rawH = image.height || layout.height;
     const MAX_CANVAS_DIM = 8192;
     const safeScale = Math.min(scale, MAX_CANVAS_DIM / Math.max(1, rawW), MAX_CANVAS_DIM / Math.max(1, rawH));
     canvas.width = Math.max(1, Math.floor(rawW * safeScale));
     canvas.height = Math.max(1, Math.floor(rawH * safeScale));
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas 2D is unavailable.');
-    context.fillStyle = dark ? '#0d1117' : '#ffffff';
+    if (!context) throw new Error('Canvas 2D is unavailable');
+    context.fillStyle = getGraphPalette(dark).bg;
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed.'))), 'image/png');
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed'))), 'image/png');
     });
   } finally {
     URL.revokeObjectURL(url);
