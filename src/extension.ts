@@ -45,6 +45,8 @@ let refreshTimer: NodeJS.Timeout | null = null;
 let autoFetchTimer: NodeJS.Timeout | null = null;
 let busy = false;
 let pendingRefresh = false;
+let pendingLoadMore = false;
+let pendingFetch = false;
 let autoFetchBackoffMs = 0;
 
 function readSettings(): ExtensionSettings {
@@ -356,15 +358,16 @@ async function refresh(silent: boolean): Promise<void> {
     }
   } finally {
     busy = false;
-    if (pendingRefresh) {
-      pendingRefresh = false;
-      void refresh(true);
-    }
+    drainPending();
   }
 }
 
 async function loadMore(): Promise<void> {
-  if (!panelState || busy) return;
+  if (!panelState) return;
+  if (busy) {
+    pendingLoadMore = true;
+    return;
+  }
   busy = true;
   try {
     const data = await loadRepoData(panelState.repoRoot, settings.loadMoreStep, panelState.loadedCommits);
@@ -375,11 +378,16 @@ async function loadMore(): Promise<void> {
     panel?.webview.postMessage({ type: 'error', message });
   } finally {
     busy = false;
+    drainPending();
   }
 }
 
 async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
-  if (!panelState || busy) return;
+  if (!panelState) return;
+  if (busy) {
+    if (!isAuto) pendingFetch = true;
+    return;
+  }
   busy = true;
   try {
     await fetchAll(panelState.repoRoot);
@@ -408,10 +416,20 @@ async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
     }
   } finally {
     busy = false;
-    if (pendingRefresh) {
-      pendingRefresh = false;
-      void refresh(true);
-    }
+    drainPending();
+  }
+}
+
+function drainPending(): void {
+  if (pendingFetch) {
+    pendingFetch = false;
+    void doFetch(true, false);
+  } else if (pendingLoadMore) {
+    pendingLoadMore = false;
+    void loadMore();
+  } else if (pendingRefresh) {
+    pendingRefresh = false;
+    void refresh(true);
   }
 }
 
