@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Commit, ExtensionSettings, FileChange, HostToWebview, Viewport, WebviewToHost } from '../src/types';
 import { buildGraphLayout, type LayoutCommit, type LayoutMode } from '../src/graphLayout';
-import { Toolbar, type AuthorOption } from './components/Toolbar';
+import { Toolbar, type AuthorOption, type LabelMode } from './components/Toolbar';
 import { NetworkCanvas } from './NetworkCanvas';
 import { Minimap } from './components/Minimap';
 import { Tooltip } from './components/Tooltip';
@@ -59,6 +59,8 @@ export function App() {
   const [dateTo, setDateTo] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('branch');
+  const [labelMode, setLabelMode] = useState<LabelMode>('on');
+  const [showTags, setShowTags] = useState(true);
   const [highlightedAuthor, setHighlightedAuthor] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
 
@@ -497,6 +499,10 @@ export function App() {
         onToggleFilters={() => setShowFilters((value) => !value)}
         layoutMode={layoutMode}
         onLayoutModeChange={setLayoutMode}
+        labelMode={labelMode}
+        onLabelModeChange={setLabelMode}
+        showTags={showTags}
+        onToggleTags={() => setShowTags((value) => !value)}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
       />
@@ -551,6 +557,8 @@ export function App() {
             compareA={compareA}
             compareB={compareB}
             highlightedAuthor={highlightedAuthor}
+            labelMode={labelMode}
+            showTags={showTags}
             dark={theme === 'dark'}
             onHover={handleHover}
             onSelect={selectCommit}

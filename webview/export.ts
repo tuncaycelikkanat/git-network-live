@@ -46,6 +46,7 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
       const radius = 10;
       const initialsText = initials(node.authorName);
 
+      const hangUp = layout.mode === 'branch' && node.railIndex === 0;
       const badges = node.refs
         .slice(0, 2)
         .map((ref, index) => {
@@ -54,11 +55,16 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
           const label = truncate(display, 28);
           const badgeLen = Math.max(40, label.length * 5.8 + 14);
           const ox = node.refs.length > 1 ? (index === 0 ? -15 : 15) : 0;
-          const topY = radius + 6;
-          const midY = 3.5 + badgeLen / 2;
           const fill = isTag ? (dark ? '#2d2412' : '#fff8c5') : badgeBg;
           const stroke = isTag ? (dark ? '#d29922' : '#9a6700') : badgeStroke;
           const fg = isTag ? (dark ? '#e3b341' : '#7a5200') : text;
+          if (hangUp) {
+            const anchorY = -(radius + 6);
+            const midY = -(3.5 + badgeLen / 2);
+            return `<g transform="translate(${x + ox} ${y + anchorY})"><path d="M -3.5 -4 L 0 0 L 3.5 -4 Z" fill="${fill}" stroke="${isTag ? stroke : railColor}" stroke-width="0.9"/><rect x="-8.5" y="${-(3.5 + badgeLen)}" width="17" height="${badgeLen}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="0.95"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
+          }
+          const topY = radius + 6;
+          const midY = 3.5 + badgeLen / 2;
           return `<g transform="translate(${x + ox} ${y + topY})"><path d="M -3.5 4 L 0 0 L 3.5 4 Z" fill="${fill}" stroke="${isTag ? stroke : railColor}" stroke-width="0.9"/><rect x="-8.5" y="3.5" width="17" height="${badgeLen}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="0.95"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
         })
         .join('');

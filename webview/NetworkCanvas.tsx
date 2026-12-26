@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import type { JSX } from 'preact';
 import type { GraphLayout, LayoutNode } from '../src/graphLayout';
 import type { Viewport } from '../src/types';
+import type { LabelMode } from './components/Toolbar';
 import { clamp, initials } from './utils';
 
 interface NetworkCanvasProps {
@@ -13,6 +14,8 @@ interface NetworkCanvasProps {
   compareA: string | null;
   compareB: string | null;
   highlightedAuthor?: string | null;
+  labelMode?: LabelMode;
+  showTags?: boolean;
   dark?: boolean;
   onHover: (sha: string | null, x: number, y: number) => void;
   onSelect: (sha: string, metaKey: boolean) => void;
@@ -37,6 +40,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   compareA,
   compareB,
   highlightedAuthor = null,
+  labelMode = 'on',
+  showTags = true,
   dark = true,
   onHover,
   onSelect,
@@ -56,6 +61,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [size, setSize] = useState({ width: 900, height: 600 });
   const [dragging, setDragging] = useState(false);
+  const [hoveredSha, setHoveredSha] = useState<string | null>(null);
 
   const bg = dark ? '#0d1117' : '#ffffff';
   const railGuide = dark ? 'rgba(240, 246, 252, 0.035)' : 'rgba(31, 35, 40, 0.035)';
@@ -367,8 +373,14 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                 transform={`translate(${node.x},${node.y})`}
                 opacity={isDimmed ? 0.18 : 1}
                 style={{ cursor: 'pointer', transition: 'opacity 140ms ease' }}
-                onMouseOver={(event) => onHover(node.sha, event.clientX, event.clientY)}
-                onMouseOut={() => onHover(null, 0, 0)}
+                onMouseOver={(event) => {
+                  setHoveredSha(node.sha);
+                  onHover(node.sha, event.clientX, event.clientY);
+                }}
+                onMouseOut={() => {
+                  setHoveredSha(null);
+                  onHover(null, 0, 0);
+                }}
                 onClick={(event) => {
                   event.stopPropagation();
                   onSelect(node.sha, event.metaKey || event.ctrlKey);
@@ -412,74 +424,174 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                   <circle r={nodeRadius} fill={authorColor} stroke={bg} stroke-width="1.5" />
                 )}
 
-                {/* Vertical hanging ref badges (GitHub Network Graph style) */}
-                {node.refs.slice(0, 2).map((ref, index) => {
-                  const isTag = node.refKinds?.[ref] === 'tag';
-                  const display = isTag ? `◆ ${ref}` : ref;
-                  const label = display.length > 28 ? `${display.slice(0, 27)}…` : display;
-                  const badgeLen = Math.max(40, label.length * 5.8 + 14);
-                  // Spread multi-badges wider so upward merge arrows pass cleanly between them.
-                  const offsetX = node.refs.length > 1 ? (index === 0 ? -15 : 15) : 0;
-                  const topY = nodeRadius + 6;
-                  const fill = isTag ? tagBg : badgeBg;
-                  const stroke = isTag ? tagStroke : badgeStroke;
-                  const pointerStroke = isTag ? tagStroke : railColor;
-                  const fg = isTag ? tagFg : badgeFg;
+                {/* Smart ref badges:
+                    - 'on': top rail hangs UPWARD (never crosses develop!), lower rails hang DOWNWARD
+                    - 'hover': tiny pip indicator + crisp horizontal labels on hover
+                    - 'off': hidden */}
+                {(() => {
+                  const displayRefs = showTags ? node.refs : node.refs.filter((ref) => node.refKinds?.[ref] !== 'tag');
+                  if (displayRefs.length === 0 || labelMode === 'off') return null;
+
+                  const hangUp = layout.mode === 'branch' && node.railIndex === 0;
+
+                  if (labelMode === 'hover') {
+                    const hasTag = displayRefs.some((ref) => node.refKinds?.[ref] === 'tag');
+                    const isHovered = hoveredSha === node.sha;
+                    const pipY = hangUp ? -(nodeRadius + 6) : nodeRadius + 6;
+                    return (
+                      <g>
+                        {hasTag ? (
+                          <path
+                            d={`M 0 ${pipY - 3.5} L 3.5 ${pipY} L 0 ${pipY + 3.5} L -3.5 ${pipY} Z`}
+                            fill={tagStroke}
+                          />
+                        ) : (
+                          <circle cx="0" cy={pipY} r="3" fill={railColor} />
+                        )}
+                        {isHovered &&
+                          displayRefs.slice(0, 3).map((ref, index) => {
+                            const isTag = node.refKinds?.[ref] === 'tag';
+                            const label = isTag ? `◆ ${ref}` : ref;
+                            const w = Math.max(40, label.length * 6.1 + 16);
+                            const yPos =
+                              (hangUp ? -(nodeRadius + 28) : nodeRadius + 14) + index * 21 * (hangUp ? -1 : 1);
+                            const fill = isTag ? tagBg : badgeBg;
+                            const stroke = isTag ? tagStroke : badgeStroke;
+                            const fg = isTag ? tagFg : badgeFg;
+                            return (
+                              <g key={`hv-${ref}-${index}`} transform={`translate(0, ${yPos})`} pointer-events="none">
+                                <rect x={-w / 2} y="-9" width={w} height="18" rx="5" fill={fill} stroke={stroke} />
+                                <text
+                                  x="0"
+                                  y="0.5"
+                                  text-anchor="middle"
+                                  dominant-baseline="central"
+                                  font-size="9.5"
+                                  font-weight="600"
+                                  fill={fg}
+                                >
+                                  {label}
+                                </text>
+                              </g>
+                            );
+                          })}
+                      </g>
+                    );
+                  }
+
                   return (
-                    <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${topY})`}>
-                      <title>{isTag ? `Tag: ${ref}` : ref}</title>
-                      {/* Small upward pointer triangle */}
-                      <path
-                        d="M -3.5 4 L 0 0 L 3.5 4 Z"
-                        fill={fill}
-                        stroke={pointerStroke}
-                        stroke-width="0.9"
-                        stroke-opacity="0.9"
-                      />
-                      {/* Vertical pill body */}
-                      <rect
-                        x="-8.5"
-                        y="3.5"
-                        width="17"
-                        height={badgeLen}
-                        rx="4"
-                        fill={fill}
-                        stroke={stroke}
-                        stroke-width="0.95"
-                      />
-                      <text
-                        x="0"
-                        y={3.5 + badgeLen / 2}
-                        text-anchor="middle"
-                        dominant-baseline="central"
-                        font-size="9"
-                        font-weight="600"
-                        fill={fg}
-                        transform={`rotate(90, 0, ${3.5 + badgeLen / 2})`}
-                        pointer-events="none"
-                      >
-                        {label}
-                      </text>
-                    </g>
+                    <>
+                      {displayRefs.slice(0, 2).map((ref, index) => {
+                        const isTag = node.refKinds?.[ref] === 'tag';
+                        const display = isTag ? `◆ ${ref}` : ref;
+                        const label = display.length > 28 ? `${display.slice(0, 27)}…` : display;
+                        const badgeLen = Math.max(40, label.length * 5.8 + 14);
+                        // Spread multi-badges wider so merge arrows pass cleanly between them.
+                        const offsetX = displayRefs.length > 1 ? (index === 0 ? -15 : 15) : 0;
+                        const fill = isTag ? tagBg : badgeBg;
+                        const stroke = isTag ? tagStroke : badgeStroke;
+                        const pointerStroke = isTag ? tagStroke : railColor;
+                        const fg = isTag ? tagFg : badgeFg;
+
+                        if (hangUp) {
+                          const anchorY = -(nodeRadius + 6);
+                          const midY = -(3.5 + badgeLen / 2);
+                          return (
+                            <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${anchorY})`}>
+                              <title>{isTag ? `Tag: ${ref}` : ref}</title>
+                              {/* Downward pointer triangle toward the top of the node */}
+                              <path
+                                d="M -3.5 -4 L 0 0 L 3.5 -4 Z"
+                                fill={fill}
+                                stroke={pointerStroke}
+                                stroke-width="0.9"
+                                stroke-opacity="0.9"
+                              />
+                              <rect
+                                x="-8.5"
+                                y={-(3.5 + badgeLen)}
+                                width="17"
+                                height={badgeLen}
+                                rx="4"
+                                fill={fill}
+                                stroke={stroke}
+                                stroke-width="0.95"
+                              />
+                              <text
+                                x="0"
+                                y={midY}
+                                text-anchor="middle"
+                                dominant-baseline="central"
+                                font-size="9"
+                                font-weight="600"
+                                fill={fg}
+                                transform={`rotate(90, 0, ${midY})`}
+                                pointer-events="none"
+                              >
+                                {label}
+                              </text>
+                            </g>
+                          );
+                        }
+
+                        const topY = nodeRadius + 6;
+                        return (
+                          <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${topY})`}>
+                            <title>{isTag ? `Tag: ${ref}` : ref}</title>
+                            {/* Upward pointer triangle toward the bottom of the node */}
+                            <path
+                              d="M -3.5 4 L 0 0 L 3.5 4 Z"
+                              fill={fill}
+                              stroke={pointerStroke}
+                              stroke-width="0.9"
+                              stroke-opacity="0.9"
+                            />
+                            <rect
+                              x="-8.5"
+                              y="3.5"
+                              width="17"
+                              height={badgeLen}
+                              rx="4"
+                              fill={fill}
+                              stroke={stroke}
+                              stroke-width="0.95"
+                            />
+                            <text
+                              x="0"
+                              y={3.5 + badgeLen / 2}
+                              text-anchor="middle"
+                              dominant-baseline="central"
+                              font-size="9"
+                              font-weight="600"
+                              fill={fg}
+                              transform={`rotate(90, 0, ${3.5 + badgeLen / 2})`}
+                              pointer-events="none"
+                            >
+                              {label}
+                            </text>
+                          </g>
+                        );
+                      })}
+                      {displayRefs.length > 2 && (
+                        <g transform={`translate(28, ${hangUp ? -(nodeRadius + 22) : nodeRadius + 9})`}>
+                          <title>{displayRefs.slice(2).join(', ')}</title>
+                          <rect x="-11" y="0" width="22" height="14" rx="7" fill={badgeBg} stroke={badgeStroke} />
+                          <text
+                            x="0"
+                            y="7.5"
+                            text-anchor="middle"
+                            dominant-baseline="central"
+                            font-size="8.5"
+                            fill={badgeFg}
+                            pointer-events="none"
+                          >
+                            +{displayRefs.length - 2}
+                          </text>
+                        </g>
+                      )}
+                    </>
                   );
-                })}
-                {node.refs.length > 2 && (
-                  <g transform={`translate(28, ${nodeRadius + 9})`}>
-                    <title>{node.refs.slice(2).join(', ')}</title>
-                    <rect x="-11" y="0" width="22" height="14" rx="7" fill={badgeBg} stroke={badgeStroke} />
-                    <text
-                      x="0"
-                      y="7.5"
-                      text-anchor="middle"
-                      dominant-baseline="central"
-                      font-size="8.5"
-                      fill={badgeFg}
-                      pointer-events="none"
-                    >
-                      +{node.refs.length - 2}
-                    </text>
-                  </g>
-                )}
+                })()}
               </g>
             );
           })}
