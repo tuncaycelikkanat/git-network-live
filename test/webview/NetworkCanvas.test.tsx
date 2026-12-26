@@ -62,9 +62,15 @@ describe('NetworkCanvas interactions', () => {
     fireEvent.pointerMove(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
     expect(onViewportChange).toHaveBeenLastCalledWith({ x: 50, y: 50, k: 1 });
 
+    // Dragging infinitely far is clamped within the graph bounds.
+    fireEvent.pointerMove(viewport, { clientX: 99999, clientY: -99999, pointerId: 1 });
+    const clamped = onViewportChange.mock.calls.at(-1)![0];
+    expect(clamped.x).toBeLessThan(1000);
+    expect(clamped.y).toBeGreaterThan(-1000);
+
     fireEvent.pointerUp(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
     fireEvent.pointerMove(viewport, { clientX: 100, clientY: 100, pointerId: 1 });
-    expect(onViewportChange).toHaveBeenCalledTimes(2);
+    expect(onViewportChange).toHaveBeenCalledTimes(3);
   });
 
   it('renders initials with a light fill on the dark node', () => {
@@ -74,18 +80,14 @@ describe('NetworkCanvas interactions', () => {
     expect(text?.getAttribute('fill')).toBe('#f0f6fc');
   });
 
-  it('pans with plain wheel and zooms around the pointer with ctrl', () => {
+  it('zooms around the pointer directly with the mouse wheel', () => {
     const graph = buildGraphLayout([layoutCommit()]);
     const { container, onViewportChange } = renderCanvas(graph, {
       viewport: { x: 100, y: 200, k: 2 },
     });
     const viewport = container.querySelector('.canvas-viewport') as HTMLElement;
 
-    fireEvent.wheel(viewport, { deltaX: 10, deltaY: 20, clientX: 300, clientY: 400 });
-    expect(onViewportChange).toHaveBeenLastCalledWith({ x: 90, y: 180, k: 2 });
-
-    onViewportChange.mockClear();
-    fireEvent.wheel(viewport, { ctrlKey: true, deltaY: -200, clientX: 300, clientY: 400 });
+    fireEvent.wheel(viewport, { deltaY: -200, clientX: 300, clientY: 400 });
     const factor = Math.exp(200 * 0.0015);
     const k = 2 * factor;
     const worldX = (300 - 100) / 2;
