@@ -1254,6 +1254,126 @@ button {
   background: var(--muted);
 }
 
+/* ---------- findings panel ---------- */
+
+.findings-btn {
+  font-variant-numeric: tabular-nums;
+}
+
+.findings-btn.has-warn {
+  color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+
+.findings-muted-toggle {
+  margin-top: 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  padding: 0;
+  cursor: pointer;
+}
+
+.findings-muted-toggle:hover {
+  text-decoration: underline;
+}
+
+.findings-list {
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.finding-card {
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.finding-card.error {
+  border-left-color: var(--red);
+}
+
+.finding-card.warn {
+  border-left-color: var(--yellow);
+}
+
+.finding-card.info {
+  border-left-color: var(--accent);
+}
+
+.finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-xs);
+}
+
+.finding-sev {
+  text-transform: uppercase;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+}
+
+.finding-sev.error {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+
+.finding-sev.warn {
+  background: color-mix(in srgb, var(--yellow) 16%, transparent);
+  color: var(--yellow);
+}
+
+.finding-sev.info {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.finding-rule {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+
+.finding-id {
+  margin-left: auto;
+  font-family: var(--font-mono);
+}
+
+.finding-summary {
+  font-size: var(--text-md);
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.finding-detail {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  word-break: break-word;
+}
+
+.finding-fix {
+  font-size: var(--text-sm);
+}
+
+.finding-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

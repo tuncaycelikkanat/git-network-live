@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LayoutMode } from '../../src/graphLayout';
 import {
+  AlertIcon,
   ArrowRightEndIcon,
   CheckIcon,
   CollapseIcon,
@@ -61,6 +62,10 @@ export interface ToolbarProps {
   onToggleAuthors?: () => void;
   showMinimap?: boolean;
   onToggleMinimap?: () => void;
+  findingsCount?: number;
+  findingsWarnCount?: number;
+  showFindings?: boolean;
+  onToggleFindings?: () => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -101,6 +106,10 @@ export function Toolbar({
   onToggleAuthors,
   showMinimap = true,
   onToggleMinimap,
+  findingsCount = 0,
+  findingsWarnCount = 0,
+  showFindings = false,
+  onToggleFindings,
   fullscreen = false,
   onToggleFullscreen,
 }: ToolbarProps) {
@@ -285,6 +294,20 @@ export function Toolbar({
           </div>
         )}
       </div>
+
+      {onToggleFindings && (
+        <button
+          type="button"
+          className={`btn outline findings-btn ${showFindings ? 'active' : ''} ${findingsWarnCount > 0 ? 'has-warn' : ''}`}
+          aria-pressed={showFindings}
+          aria-label="Findings"
+          title="Show repository findings"
+          onClick={onToggleFindings}
+        >
+          <AlertIcon />
+          <span>{findingsCount}</span>
+        </button>
+      )}
 
       <span className="toolbar-sep" aria-hidden="true" />
 

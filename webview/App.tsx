@@ -7,6 +7,8 @@ import { Minimap } from './components/Minimap';
 import { Tooltip } from './components/Tooltip';
 import { CommitDrawer } from './components/CommitDrawer';
 import { ContextMenu, type ContextAction } from './components/ContextMenu';
+import { FindingsPanel } from './components/FindingsPanel';
+import type { Finding } from '../src/findings';
 import { buildSvg, exportPng } from './export';
 import { blobToBase64, formatDate, initials } from './utils';
 
@@ -56,6 +58,9 @@ export function App() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [showFindings, setShowFindings] = useState(false);
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [suppressedIds, setSuppressedIds] = useState<Set<string>>(new Set());
   const [showAuthors, setShowAuthors] = useState(true);
   const [showMinimap, setShowMinimap] = useState(true);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('branch');
@@ -178,6 +183,10 @@ export function App() {
             setCompareError(null);
             setCompareFiles(message.files);
           }
+          break;
+        case 'findings':
+          setFindings(message.findings);
+          setSuppressedIds(new Set(message.suppressed));
           break;
         case 'toast':
           showToast(message.message, message.level);
@@ -362,6 +371,8 @@ export function App() {
         if (contextMenu) return;
         if (showFilters) {
           setShowFilters(false);
+        } else if (showFindings) {
+          setShowFindings(false);
         } else if (selectedSha || compareA || compareB) {
           setSelectedSha(null);
           setCompareA(null);
@@ -389,7 +400,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [contextMenu, showFilters, selectedSha, compareA, compareB]);
+  }, [contextMenu, showFilters, showFindings, selectedSha, compareA, compareB]);
 
   const post = useCallback((message: WebviewToHost) => {
     vscode.current?.postMessage(message);
@@ -566,6 +577,44 @@ export function App() {
   );
 
   const currentCommit = contextMenu?.commit ?? null;
+  const activeFindings = useMemo(() => findings.filter((f) => !suppressedIds.has(f.id)), [findings, suppressedIds]);
+  const warnFindingsCount = useMemo(
+    () => activeFindings.filter((f) => f.sev === 'warn' || f.sev === 'error').length,
+    [activeFindings],
+  );
+
+  const handleFocusFindingSha = useCallback(
+    (prefix: string) => {
+      const target = commitsRef.current.find((c) => c.sha.startsWith(prefix));
+      if (!target) {
+        showToast(`Commit ${prefix.slice(0, 8)} is outside the loaded window`, 'info');
+        return;
+      }
+      setShowFindings(false);
+      selectCommit(target.sha, false);
+    },
+    [selectCommit, showToast],
+  );
+
+  const handleSuppressFinding = useCallback(
+    (id: string) => {
+      setSuppressedIds((prev) => new Set([...prev, id]));
+      post({ type: 'suppressFinding', id });
+    },
+    [post],
+  );
+
+  const handleUnsuppressFinding = useCallback(
+    (id: string) => {
+      setSuppressedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      post({ type: 'unsuppressFinding', id });
+    },
+    [post],
+  );
 
   return (
     <div className="app">
@@ -605,6 +654,20 @@ export function App() {
         onToggleAuthors={() => setShowAuthors((value) => !value)}
         showMinimap={showMinimap}
         onToggleMinimap={() => setShowMinimap((value) => !value)}
+        findingsCount={activeFindings.length}
+        findingsWarnCount={warnFindingsCount}
+        showFindings={showFindings}
+        onToggleFindings={() => {
+          setShowFindings((value) => {
+            const next = !value;
+            if (next) {
+              setSelectedSha(null);
+              setCompareA(null);
+              setCompareB(null);
+            }
+            return next;
+          });
+        }}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
       />
@@ -712,6 +775,17 @@ export function App() {
           }}
           onSelectSha={(sha) => selectCommit(sha, false)}
           onOpenDiff={openDiff}
+        />
+      ) : null}
+
+      {showFindings && !drawerCommit && !drawerCompare ? (
+        <FindingsPanel
+          findings={findings}
+          suppressed={suppressedIds}
+          onClose={() => setShowFindings(false)}
+          onFocusSha={handleFocusFindingSha}
+          onSuppress={handleSuppressFinding}
+          onUnsuppress={handleUnsuppressFinding}
         />
       ) : null}
 

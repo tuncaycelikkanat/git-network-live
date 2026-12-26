@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as vscode from 'vscode';
-import type { WebviewToHost } from './types';
+import { isWebviewToHost, type WebviewToHost } from './types';
 
 export function createNonce(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -51,7 +51,9 @@ export function createGraphPanel(
     loadInlineCss(extensionUri),
     panel.webview.cspSource,
   );
-  panel.webview.onDidReceiveMessage(onMessage);
+  panel.webview.onDidReceiveMessage((raw: unknown) => {
+    if (isWebviewToHost(raw)) onMessage(raw);
+  });
 
   return panel;
 }

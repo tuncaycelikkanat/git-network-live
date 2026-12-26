@@ -421,8 +421,15 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('feature');
 
     mocks.showWarningMessage.mockResolvedValue('Run');
+    const beforeCheckoutMain = mocks.posted.length;
     await handler({ type: 'checkout', ref: 'main' });
-    await waitForPosted((message) => message.type === 'update' && !message.appended && message.data.branch === 'main');
+    await vi.waitFor(() =>
+      expect(
+        mocks.posted
+          .slice(beforeCheckoutMain)
+          .some((message) => message.type === 'update' && !message.appended && message.data.branch === 'main'),
+      ).toBe(true),
+    );
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('main');
 
     mocks.showWarningMessage.mockResolvedValue('Run');
@@ -435,13 +442,27 @@ describe('extension host with mocked vscode and a real git repository', () => {
     git(repo, 'checkout', '-q', 'main');
 
     mocks.showWarningMessage.mockResolvedValue('Run');
+    const beforeMerge = mocks.posted.length;
     await handler({ type: 'merge', branch: 'host-feature' });
-    const mergeUpdate = await waitForPosted(
-      (message) =>
-        message.type === 'update' &&
-        !message.appended &&
-        message.data.headSha === git(repo, 'rev-parse', 'HEAD').trim(),
+    await vi.waitFor(() =>
+      expect(
+        mocks.posted
+          .slice(beforeMerge)
+          .some(
+            (message) =>
+              message.type === 'update' &&
+              !message.appended &&
+              message.data.totalCommits === 10 &&
+              message.data.headSha === git(repo, 'rev-parse', 'HEAD').trim(),
+          ),
+      ).toBe(true),
     );
+    const mergeUpdate = mocks.posted
+      .slice(beforeMerge)
+      .find((message) => message.type === 'update' && !message.appended && message.data.totalCommits === 10) as {
+      type: 'update';
+      data: { totalCommits: number; headSha: string };
+    };
     expect(mergeUpdate.data.totalCommits).toBe(10);
     expect(git(repo, 'rev-list', '--parents', '-n', '1', mergeUpdate.data.headSha).trim().split(' ')).toHaveLength(3);
 
