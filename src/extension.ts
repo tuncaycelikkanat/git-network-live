@@ -18,6 +18,8 @@ import {
 } from './gitService';
 import { AuthorRegistry } from './authorNormalizer';
 import { DiffContentProvider, DIFF_SCHEME } from './diffContentProvider';
+import { analyzeSnapshot } from './findings';
+import { collectRepoSnapshot } from './snapshotCollector';
 import { createGraphPanel } from './webviewPanel';
 import type { Commit, ExtensionSettings, FileChange, RepoData, ViewState, WebviewToHost } from './types';
 
@@ -110,6 +112,7 @@ function activeFolder(): vscode.WorkspaceFolder | undefined {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  extensionContextRef = context;
   extensionUri = context.extensionUri;
   webviewCacheVersion = context.extension?.packageJSON?.version ?? '';
   settings = readSettings();
@@ -350,6 +353,7 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
 
   startWatchers(repoRoot);
   startAutoFetch();
+  void sendFindings(repoRoot);
 
   if (data.totalCommits === 0) {
     vscode.window.setStatusBarMessage('Git Network Live: repository has no commits yet.', 4000);
@@ -372,6 +376,7 @@ async function refresh(silent: boolean): Promise<void> {
     );
     panelState.loadedCommits = data.loadedCommits;
     panel?.webview.postMessage({ type: 'update', data, config: settings, appended: false });
+    void sendFindings(panelState.repoRoot);
   } catch (error) {
     if (!silent) {
       const message = error instanceof Error ? error.message : String(error);
@@ -420,6 +425,7 @@ async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
     );
     panelState.loadedCommits = data.loadedCommits;
     panel?.webview.postMessage({ type: 'update', data, config: settings, appended: false });
+    void sendFindings(panelState.repoRoot);
     if (showInfo) {
       vscode.window.setStatusBarMessage('Git Network Live: fetched and pruned.', 3000);
     }
@@ -525,6 +531,40 @@ async function runWrite(title: string, detail: string, action: () => Promise<str
   }
 }
 
+const SUPPRESSED_KEY_PREFIX = 'gitNetworkLive.suppressed.';
+const suppressedByRepo = new Map<string, Set<string>>();
+let extensionContextRef: vscode.ExtensionContext | null = null;
+
+function getSuppressedSet(repoRoot: string): Set<string> {
+  let set = suppressedByRepo.get(repoRoot);
+  if (!set) {
+    const saved = extensionContextRef?.globalState.get<string[]>(`${SUPPRESSED_KEY_PREFIX}${repoRoot}`) ?? [];
+    set = new Set(saved.filter((id) => typeof id === 'string'));
+    suppressedByRepo.set(repoRoot, set);
+  }
+  return set;
+}
+
+async function saveSuppressedSet(repoRoot: string, set: Set<string>): Promise<void> {
+  await extensionContextRef?.globalState.update(`${SUPPRESSED_KEY_PREFIX}${repoRoot}`, Array.from(set));
+}
+
+async function sendFindings(repoRoot: string): Promise<void> {
+  if (!panelState || panelState.repoRoot !== repoRoot) return;
+  try {
+    const snapshot = await collectRepoSnapshot(repoRoot, { limit: Math.max(settings.initialCommits, 2000) });
+    if (!panelState || panelState.repoRoot !== repoRoot) return;
+    const { findings } = analyzeSnapshot(snapshot);
+    panel?.webview.postMessage({
+      type: 'findings',
+      findings,
+      suppressed: Array.from(getSuppressedSet(repoRoot)),
+    });
+  } catch (error) {
+    output.appendLine(`Findings scan skipped: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
   if (!panelState) return;
   switch (message.type) {
@@ -616,6 +656,22 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
     case 'exportPng':
       await saveExport(message.filename, message.png, 'PNG', ['png']);
       return;
+    case 'suppressFinding': {
+      const repoRoot = panelState.repoRoot;
+      const set = getSuppressedSet(repoRoot);
+      set.add(message.id);
+      await saveSuppressedSet(repoRoot, set);
+      void sendFindings(repoRoot);
+      return;
+    }
+    case 'unsuppressFinding': {
+      const repoRoot = panelState.repoRoot;
+      const set = getSuppressedSet(repoRoot);
+      set.delete(message.id);
+      await saveSuppressedSet(repoRoot, set);
+      void sendFindings(repoRoot);
+      return;
+    }
   }
 }
 

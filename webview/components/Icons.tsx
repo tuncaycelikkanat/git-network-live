@@ -174,3 +174,13 @@ export function MapIcon({ size = 13, className }: IconProps) {
     </svg>
   );
 }
+
+export function AlertIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M8 2.2L1.8 13h12.4L8 2.2z" />
+      <path d="M8 6.5v3.2" />
+      <circle cx="8" cy="11.4" r="0.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
