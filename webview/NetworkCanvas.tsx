@@ -63,9 +63,15 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const badgeBg = dark ? '#30363d' : '#eaeef2';
   const badgeStroke = dark ? '#484f58' : '#d0d7de';
   const badgeFg = dark ? '#e6edf3' : '#24292f';
+  const tagBg = dark ? '#2d2412' : '#fff8c5';
+  const tagStroke = dark ? '#d29922' : '#9a6700';
+  const tagFg = dark ? '#e3b341' : '#7a5200';
   const nodeFg = dark ? '#f0f6fc' : '#1f2328';
   const selectedRing = dark ? '#ffffff' : '#0969da';
   const compareRing = dark ? '#58a6ff' : '#8250df';
+  const didInitialFitRef = useRef(false);
+  const lastLayoutKeyRef = useRef('');
+  const lastFullscreenRef = useRef(fullscreen);
 
   const applyFit = useCallback(() => {
     const padding = 48;
@@ -102,13 +108,26 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     if (fitToken === 0) return;
     const nodes = Array.from(layout.nodes.values());
     if (nodes.length === 0) return;
+    didInitialFitRef.current = true;
     applyFit();
-  }, [fitToken, layout, size, onViewportChange, applyFit]);
+  }, [fitToken]);
 
   useEffect(() => {
     if (size.width === 0 || size.height === 0) return;
-    const timer = window.setTimeout(() => applyFit(), 80);
-    return () => window.clearTimeout(timer);
+    const nodes = Array.from(layout.nodes.values());
+    if (nodes.length === 0) return;
+    const layoutKey = `${layout.mode}:${layout.nodes.size}`;
+    const modeChanged = lastLayoutKeyRef.current !== '' && lastLayoutKeyRef.current !== layoutKey;
+    const fullscreenChanged = lastFullscreenRef.current !== fullscreen;
+    lastLayoutKeyRef.current = layoutKey;
+    lastFullscreenRef.current = fullscreen;
+
+    if (!didInitialFitRef.current || modeChanged || fullscreenChanged) {
+      didInitialFitRef.current = true;
+      const timer = window.setTimeout(() => applyFit(), 60);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
   }, [fullscreen, layout, size, applyFit]);
 
   useEffect(() => {
@@ -165,7 +184,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const showInitials = viewport.k >= 0.72;
 
   const handlePointerDown = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
-    if ((event.target as Element).closest('[data-node]')) return;
+    const target = event.target as Element;
+    if (target.closest('[data-node], .canvas-tools, .canvas-footer, button')) return;
     dragRef.current = {
       startX: event.clientX,
       startY: event.clientY,
@@ -394,20 +414,27 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
                 {/* Vertical hanging ref badges (GitHub Network Graph style) */}
                 {node.refs.slice(0, 2).map((ref, index) => {
-                  const label = ref.length > 18 ? `${ref.slice(0, 17)}…` : ref;
-                  const badgeLen = Math.max(38, label.length * 6 + 14);
-                  const offsetX = node.refs.length > 1 ? (index === 0 ? -10 : 10) : 0;
-                  const topY = nodeRadius + 5;
+                  const isTag = node.refKinds?.[ref] === 'tag';
+                  const display = isTag ? `◆ ${ref}` : ref;
+                  const label = display.length > 28 ? `${display.slice(0, 27)}…` : display;
+                  const badgeLen = Math.max(40, label.length * 5.8 + 14);
+                  // Spread multi-badges wider so upward merge arrows pass cleanly between them.
+                  const offsetX = node.refs.length > 1 ? (index === 0 ? -15 : 15) : 0;
+                  const topY = nodeRadius + 6;
+                  const fill = isTag ? tagBg : badgeBg;
+                  const stroke = isTag ? tagStroke : badgeStroke;
+                  const pointerStroke = isTag ? tagStroke : railColor;
+                  const fg = isTag ? tagFg : badgeFg;
                   return (
                     <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${topY})`}>
-                      <title>{ref}</title>
+                      <title>{isTag ? `Tag: ${ref}` : ref}</title>
                       {/* Small upward pointer triangle */}
                       <path
                         d="M -3.5 4 L 0 0 L 3.5 4 Z"
-                        fill={badgeBg}
-                        stroke={railColor}
+                        fill={fill}
+                        stroke={pointerStroke}
                         stroke-width="0.9"
-                        stroke-opacity="0.8"
+                        stroke-opacity="0.9"
                       />
                       {/* Vertical pill body */}
                       <rect
@@ -416,9 +443,9 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                         width="17"
                         height={badgeLen}
                         rx="4"
-                        fill={badgeBg}
-                        stroke={badgeStroke}
-                        stroke-width="0.9"
+                        fill={fill}
+                        stroke={stroke}
+                        stroke-width="0.95"
                       />
                       <text
                         x="0"
@@ -427,7 +454,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                         dominant-baseline="central"
                         font-size="9"
                         font-weight="600"
-                        fill={badgeFg}
+                        fill={fg}
                         transform={`rotate(90, 0, ${3.5 + badgeLen / 2})`}
                         pointer-events="none"
                       >
@@ -437,7 +464,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                   );
                 })}
                 {node.refs.length > 2 && (
-                  <g transform={`translate(24, ${nodeRadius + 9})`}>
+                  <g transform={`translate(28, ${nodeRadius + 9})`}>
                     <title>{node.refs.slice(2).join(', ')}</title>
                     <rect x="-11" y="0" width="22" height="14" rx="7" fill={badgeBg} stroke={badgeStroke} />
                     <text
@@ -458,7 +485,12 @@ export const NetworkCanvas = memo(function NetworkCanvas({
           })}
         </svg>
 
-        <div className="canvas-tools" role="group" aria-label="Graph zoom">
+        <div
+          className="canvas-tools"
+          role="group"
+          aria-label="Graph zoom"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
           <button type="button" onClick={() => zoomAt(1 / 1.25)} aria-label="Zoom out">
             −
           </button>
@@ -478,7 +510,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
           </div>
         )}
 
-        <div className="canvas-footer">
+        <div className="canvas-footer" onPointerDown={(event) => event.stopPropagation()}>
           {hasMore ? (
             <button className="btn" onClick={onLoadMore} disabled={loadingMore}>
               {loadingMore ? 'Loading…' : `Load more (+${loadMoreStep})`}

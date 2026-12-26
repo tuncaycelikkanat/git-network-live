@@ -49,12 +49,17 @@ export function buildSvg(layout: GraphLayout, options: { dark?: boolean } = {}):
       const badges = node.refs
         .slice(0, 2)
         .map((ref, index) => {
-          const label = truncate(ref, 18);
-          const badgeLen = Math.max(38, label.length * 6 + 14);
-          const ox = node.refs.length > 1 ? (index === 0 ? -10 : 10) : 0;
-          const topY = radius + 5;
+          const isTag = node.refKinds?.[ref] === 'tag';
+          const display = isTag ? `◆ ${ref}` : ref;
+          const label = truncate(display, 28);
+          const badgeLen = Math.max(40, label.length * 5.8 + 14);
+          const ox = node.refs.length > 1 ? (index === 0 ? -15 : 15) : 0;
+          const topY = radius + 6;
           const midY = 3.5 + badgeLen / 2;
-          return `<g transform="translate(${x + ox} ${y + topY})"><path d="M -3.5 4 L 0 0 L 3.5 4 Z" fill="${badgeBg}" stroke="${railColor}" stroke-width="0.9"/><rect x="-8.5" y="3.5" width="17" height="${badgeLen}" rx="4" fill="${badgeBg}" stroke="${badgeStroke}" stroke-width="0.9"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${text}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
+          const fill = isTag ? (dark ? '#2d2412' : '#fff8c5') : badgeBg;
+          const stroke = isTag ? (dark ? '#d29922' : '#9a6700') : badgeStroke;
+          const fg = isTag ? (dark ? '#e3b341' : '#7a5200') : text;
+          return `<g transform="translate(${x + ox} ${y + topY})"><path d="M -3.5 4 L 0 0 L 3.5 4 Z" fill="${fill}" stroke="${isTag ? stroke : railColor}" stroke-width="0.9"/><rect x="-8.5" y="3.5" width="17" height="${badgeLen}" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="0.95"/><text x="0" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="${fg}" transform="rotate(90, 0, ${midY})">${escapeXml(label)}</text></g>`;
         })
         .join('');
 

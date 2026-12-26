@@ -425,4 +425,38 @@ describe('graphLayout', () => {
     const authorLayout = buildGraphLayout([mainTip, featureCommit, baseCommit], { layoutMode: 'author' });
     expect(authorLayout.nodes.get(mainTip.sha)?.y).not.toBe(authorLayout.nodes.get(featureCommit.sha)?.y);
   });
+
+  it('offsets vertical ports when a node has both an incoming merge and outgoing fork on the same side', () => {
+    const c1 = base({ sha: '2000000000000000000000000000000000000001', date: 1_700_000_000_000 });
+    const feat1 = base({
+      sha: '2000000000000000000000000000000000000002',
+      parents: [c1.sha],
+      date: 1_700_001_000_000,
+      refs: ['feat/one'],
+    });
+    const merge1 = base({
+      sha: '2000000000000000000000000000000000000003',
+      parents: [c1.sha, feat1.sha],
+      date: 1_700_002_000_000,
+      refs: ['develop'],
+    });
+    const feat2 = base({
+      sha: '2000000000000000000000000000000000000004',
+      parents: [merge1.sha],
+      date: 1_700_003_000_000,
+      refs: ['feat/two'],
+    });
+
+    const layout = buildGraphLayout([feat2, merge1, feat1, c1], { layoutMode: 'branch' });
+    const mergeIn = layout.edges.find((e) => e.from === feat1.sha && e.to === merge1.sha)!;
+    const forkOut = layout.edges.find((e) => e.from === merge1.sha && e.to === feat2.sha)!;
+
+    expect(mergeIn.kind).toBe('merge');
+    expect(forkOut.kind).toBe('fork');
+
+    const mergeNode = layout.nodes.get(merge1.sha)!;
+    // Incoming merge ends slightly left of center, outgoing fork starts slightly right of center.
+    expect(mergeIn.path).toContain(`L ${mergeNode.x - 5.5} `);
+    expect(forkOut.path.startsWith(`M ${mergeNode.x + 5.5} `)).toBe(true);
+  });
 });

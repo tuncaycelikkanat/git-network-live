@@ -54,6 +54,7 @@ export interface LayoutNode {
   railIndex: number;
   authorName: string;
   refs: string[];
+  refKinds?: Record<string, 'local' | 'remote' | 'tag'>;
   isMerge: boolean;
   /** Author deterministic color (dark mode). */
   color: string;
@@ -378,7 +379,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   const rails: LayoutRail[] = [];
   let totalHeight = 160;
   const topPad = 24;
-  const bottomBadgePad = 76;
+  const bottomBadgePad = 128;
 
   if (mode === 'branch') {
     for (let r = 0; r < branchInfo.railCount; r += 1) {
@@ -443,6 +444,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       railIndex,
       authorName: commit.authorName,
       refs: filterRefs(commit, options),
+      refKinds: commit.refKinds,
       isMerge: commit.isMerge ?? commit.parents.length > 1,
       color: commit.authorColor,
       colorLight: commit.authorColorLight,
@@ -470,7 +472,25 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   }
 
   // Build edges flowing LEFT -> RIGHT (parent -> child), matching GitHub Network Graph.
-  const edges: LayoutEdge[] = [];
+  // Collect port usage per node side so an incoming merge and outgoing fork on the same
+  // node never draw their vertical lines directly on top of each other.
+  interface PendingEdge {
+    parentSha: string;
+    childSha: string;
+    parent: LayoutNode;
+    child: LayoutNode;
+    kind: LayoutEdge['kind'];
+    color: string;
+    colorLight: string;
+    parentSide: 'above' | 'below' | 'same';
+    childSide: 'above' | 'below' | 'same';
+  }
+  const pendingEdges: PendingEdge[] = [];
+  const mergeInBelow = new Set<string>();
+  const mergeInAbove = new Set<string>();
+  const forkOutBelow = new Set<string>();
+  const forkOutAbove = new Set<string>();
+
   for (const commit of commits) {
     const child = nodes.get(commit.sha);
     if (!child) continue;
@@ -478,19 +498,57 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       const parent = nodes.get(parentSha);
       if (!parent) return;
       const isSecondParent = parentIdx > 0;
-      const kind: LayoutEdge['kind'] =
-        Math.abs(parent.y - child.y) < 1 ? 'straight' : isSecondParent ? 'merge' : 'fork';
+      const dy = child.y - parent.y;
+      const kind: LayoutEdge['kind'] = Math.abs(dy) < 1 ? 'straight' : isSecondParent ? 'merge' : 'fork';
       const colorSource = isSecondParent ? parent : child;
-      edges.push({
-        from: parentSha,
-        to: commit.sha,
-        path: routeEdgeForward(parent, child, kind),
+      const parentSide = Math.abs(dy) < 1 ? 'same' : dy > 0 ? 'below' : 'above';
+      const childSide = Math.abs(dy) < 1 ? 'same' : dy > 0 ? 'above' : 'below';
+
+      if (kind === 'merge') {
+        if (childSide === 'below') mergeInBelow.add(commit.sha);
+        if (childSide === 'above') mergeInAbove.add(commit.sha);
+      } else if (kind === 'fork') {
+        if (parentSide === 'below') forkOutBelow.add(parentSha);
+        if (parentSide === 'above') forkOutAbove.add(parentSha);
+      }
+
+      pendingEdges.push({
+        parentSha,
+        childSha: commit.sha,
+        parent,
+        child,
+        kind,
         color: mode === 'branch' ? colorSource.railColor : child.color,
         colorLight: mode === 'branch' ? colorSource.railColorLight : child.colorLight,
-        kind,
+        parentSide,
+        childSide,
       });
     });
   }
+
+  const edges: LayoutEdge[] = pendingEdges.map((item) => {
+    let portOffsetX = 0;
+    if (item.kind === 'merge') {
+      const collides =
+        (item.childSide === 'below' && forkOutBelow.has(item.childSha)) ||
+        (item.childSide === 'above' && forkOutAbove.has(item.childSha));
+      if (collides) portOffsetX = -5.5;
+    } else if (item.kind === 'fork') {
+      const collides =
+        (item.parentSide === 'below' && mergeInBelow.has(item.parentSha)) ||
+        (item.parentSide === 'above' && mergeInAbove.has(item.parentSha));
+      if (collides) portOffsetX = 5.5;
+    }
+
+    return {
+      from: item.parentSha,
+      to: item.childSha,
+      path: routeEdgeForward(item.parent, item.child, item.kind, portOffsetX),
+      color: item.color,
+      colorLight: item.colorLight,
+      kind: item.kind,
+    };
+  });
 
   let maxX = 0;
   for (const node of nodes.values()) maxX = Math.max(maxX, node.x);
@@ -519,7 +577,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
  * - fork (branch off): drop/rise vertically at parent X, then run horizontally right to child
  * - merge (branch back in): run horizontally right from parent, then rise/drop vertically at child X
  */
-function routeEdgeForward(parent: LayoutNode, child: LayoutNode, kind: LayoutEdge['kind']): string {
+function routeEdgeForward(parent: LayoutNode, child: LayoutNode, kind: LayoutEdge['kind'], portOffsetX = 0): string {
   const x1 = parent.x;
   const y1 = parent.y;
   const x2 = child.x;
@@ -544,25 +602,27 @@ function routeEdgeForward(parent: LayoutNode, child: LayoutNode, kind: LayoutEdg
 
   // If child is to the right of parent (normal forward timeline).
   if (x2 > x1 + 6) {
-    const dx = x2 - x1;
-    const hr = Math.min(cr, dx / 2);
-
     if (kind === 'fork') {
-      // Leave parent vertically, curve right into child's rail.
+      // Leave parent vertically (offset slightly right if sharing the side with an incoming merge).
+      const fx = x1 + portOffsetX;
+      const startY = y1 + dirY * (portOffsetX === 0 ? 6 : 8);
+      const hr = Math.min(cr, Math.max(0, x2 - fx) / 2);
       return [
-        `M ${x1} ${y1 + dirY * 6}`,
-        `L ${x1} ${y2 - dirY * hr}`,
-        `Q ${x1} ${y2} ${x1 + hr} ${y2}`,
+        `M ${fx} ${startY}`,
+        `L ${fx} ${y2 - dirY * hr}`,
+        `Q ${fx} ${y2} ${fx + hr} ${y2}`,
         `L ${x2 - nodeOffset} ${y2}`,
       ].join(' ');
     }
 
-    // Merge: leave parent horizontally right, curve vertically into child.
+    // Merge: leave parent horizontally right, curve vertically into child (offset slightly left on collision).
+    const mx = x2 + portOffsetX;
+    const hr = Math.min(cr, Math.max(0, mx - x1) / 2);
     return [
       `M ${x1 + nodeOffset} ${y1}`,
-      `L ${x2 - hr} ${y1}`,
-      `Q ${x2} ${y1} ${x2} ${y1 + dirY * hr}`,
-      `L ${x2} ${y2 - dirY * nodeOffset}`,
+      `L ${mx - hr} ${y1}`,
+      `Q ${mx} ${y1} ${mx} ${y1 + dirY * hr}`,
+      `L ${mx} ${y2 - dirY * nodeOffset}`,
     ].join(' ');
   }
 

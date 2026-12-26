@@ -174,11 +174,11 @@ describe('NetworkCanvas interactions', () => {
   it('shows ref badges, truncation and an overflow count', () => {
     const graph = buildGraphLayout([
       layoutCommit({
-        refs: ['feature/very-long-branch-name', 'main', 'develop', 'tag/one', 'tag/two'],
+        refs: ['feature/very-long-branch-name-exceeding-limit', 'main', 'develop', 'tag/one', 'tag/two'],
       }),
     ]);
     const { container } = renderCanvas(graph);
-    expect(container.textContent).toContain('feature/very-long…');
+    expect(container.textContent).toContain('feature/very-long-branch-na…');
     expect(container.textContent).toContain('+3');
     expect(container.querySelectorAll('[data-node]')).toHaveLength(1);
   });
