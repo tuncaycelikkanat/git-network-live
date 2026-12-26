@@ -220,6 +220,14 @@ function assertSha(value: string): void {
   if (!SHA_RE.test(value)) throw new Error('Invalid commit identifier.');
 }
 
+function hasControlOrSpace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function assertRev(value: string): void {
   if (!value || value.startsWith('-')) throw new Error('Invalid revision.');
   if (value.includes('..') || value.includes('@{') || value.includes('\\')) {
@@ -227,7 +235,7 @@ function assertRev(value: string): void {
   }
   // Allow Unicode letters (e.g. Turkish branch names like `özellik/giriş`) while
   // rejecting whitespace, control chars and git rev-syntax metacharacters.
-  if (/[\s\u0000-\u001f\u007f~:?*[]/.test(value)) throw new Error('Invalid revision.');
+  if (hasControlOrSpace(value) || /[~:?*[]/.test(value)) throw new Error('Invalid revision.');
 }
 
 function assertBranchName(value: string): void {
@@ -235,7 +243,7 @@ function assertBranchName(value: string): void {
   if (value.includes('..') || value.includes('@{') || value.includes('\\') || value.includes(' ')) {
     throw new Error('Invalid branch name.');
   }
-  if (/[\s\u0000-\u001f\u007f~^:?*[]/.test(value)) throw new Error('Invalid branch name.');
+  if (hasControlOrSpace(value) || /[~^:?*[]/.test(value)) throw new Error('Invalid branch name.');
   if (value.startsWith('.') || value.endsWith('.') || value.endsWith('.lock') || value.endsWith('/')) {
     throw new Error('Invalid branch name.');
   }
