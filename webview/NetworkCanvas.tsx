@@ -189,6 +189,26 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
   const showInitials = viewport.k >= 0.72;
 
+  const clampViewport = useCallback(
+    (next: Viewport): Viewport => {
+      const k = clamp(next.k, 0.2, 4);
+      const graphW = (layout.width || 1) * k;
+      const graphH = (layout.height || 1) * k;
+      const keepX = Math.min(size.width * 0.35, 220);
+      const keepY = Math.min(size.height * 0.35, 180);
+      const minX = keepX - graphW;
+      const maxX = size.width - keepX;
+      const minY = keepY - graphH;
+      const maxY = size.height - keepY;
+      return {
+        x: clamp(next.x, Math.min(minX, maxX), Math.max(minX, maxX)),
+        y: clamp(next.y, Math.min(minY, maxY), Math.max(minY, maxY)),
+        k,
+      };
+    },
+    [layout.width, layout.height, size.width, size.height],
+  );
+
   const handlePointerDown = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
     const target = event.target as Element;
     if (target.closest('[data-node], .canvas-tools, .canvas-footer, button')) return;
@@ -208,11 +228,13 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
   const handlePointerMove = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
     if (!dragRef.current) return;
-    onViewportChange({
-      x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
-      y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
-      k: viewport.k,
-    });
+    onViewportChange(
+      clampViewport({
+        x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
+        y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
+        k: viewport.k,
+      }),
+    );
   };
 
   const endDrag = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
@@ -233,19 +255,12 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const rect = element.getBoundingClientRect();
     const px = event.clientX - rect.left;
     const py = event.clientY - rect.top;
-    if (event.ctrlKey || event.metaKey) {
-      const factor = Math.exp(-event.deltaY * 0.0015);
-      const k = clamp(viewport.k * factor, 0.2, 4);
-      const worldX = (px - viewport.x) / viewport.k;
-      const worldY = (py - viewport.y) / viewport.k;
-      onViewportChange({ x: px - worldX * k, y: py - worldY * k, k });
-    } else {
-      onViewportChange({
-        x: viewport.x - event.deltaX,
-        y: viewport.y - event.deltaY,
-        k: viewport.k,
-      });
-    }
+    // Wheel always zooms around the cursor (Ctrl not required); drag-to-pan navigates.
+    const factor = Math.exp(-event.deltaY * 0.0015);
+    const k = clamp(viewport.k * factor, 0.2, 4);
+    const worldX = (px - viewport.x) / viewport.k;
+    const worldY = (py - viewport.y) / viewport.k;
+    onViewportChange(clampViewport({ x: px - worldX * k, y: py - worldY * k, k }));
   };
 
   const zoomAt = (factor: number) => {
@@ -254,7 +269,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const cy = size.height / 2;
     const worldX = (cx - viewport.x) / viewport.k;
     const worldY = (cy - viewport.y) / viewport.k;
-    onViewportChange({ x: cx - worldX * k, y: cy - worldY * k, k });
+    onViewportChange(clampViewport({ x: cx - worldX * k, y: cy - worldY * k, k }));
   };
 
   return (
