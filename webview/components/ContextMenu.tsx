@@ -17,14 +17,41 @@ interface ContextMenuProps {
 
 export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, onAction }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const canMerge = currentBranch === null || targetRef !== currentBranch;
-  const left = Math.min(x, window.innerWidth - 260);
-  const top = Math.min(y, window.innerHeight - 330);
+  const isDetached = currentBranch === null;
+  const canMerge = !isDetached && targetRef !== currentBranch;
+  const left = Math.min(Math.max(8, x), window.innerWidth - 252);
+  const top = Math.min(Math.max(8, y), window.innerHeight - 300);
 
   useEffect(() => {
+    const items = () =>
+      Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? []);
+
+    items()[0]?.focus();
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      const list = items();
+      if (list.length === 0) return;
+      const current = list.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        list[(current + 1) % list.length]?.focus();
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        list[(current - 1 + list.length) % list.length]?.focus();
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        list[0]?.focus();
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        list[list.length - 1]?.focus();
+      }
     };
+
     const onPointerDown = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         onClose();
@@ -45,27 +72,42 @@ export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, o
 
   return (
     <div ref={menuRef} className="context-menu" style={{ left, top }} role="menu">
-      <div className="context-header">{shortSha(commit.sha, 10)}</div>
-      <button role="menuitem" onClick={() => run('copySha')}>
+      <div className="context-header">
+        <span className="context-header-sha">{shortSha(commit.sha)}</span>
+        <span className="context-header-subject">{commit.subject}</span>
+      </div>
+      <button type="button" role="menuitem" onClick={() => run('copySha')}>
         Copy SHA
       </button>
-      <button role="menuitem" onClick={() => run('copyMessage')}>
-        Copy commit message
+      <button type="button" role="menuitem" onClick={() => run('copyMessage')}>
+        Copy message
       </button>
-      <button role="menuitem" disabled={!commit.parents.length && commit.isMerge} onClick={() => run('compareHead')}>
+      <button type="button" role="menuitem" disabled={!commit.parents.length} onClick={() => run('compareHead')}>
         Compare with HEAD
       </button>
       <div className="context-sep" />
-      <button role="menuitem" onClick={() => run('checkout')}>
+      <button type="button" role="menuitem" onClick={() => run('checkout')}>
         Checkout {targetRef}
       </button>
-      <button role="menuitem" onClick={() => run('createBranch')}>
+      <button type="button" role="menuitem" onClick={() => run('createBranch')}>
         Create branch here
       </button>
-      <button role="menuitem" disabled={!canMerge} onClick={() => run('merge')}>
-        Merge {targetRef} into current
+      <button
+        type="button"
+        role="menuitem"
+        disabled={!canMerge}
+        title={isDetached ? 'Checkout a branch before merging' : undefined}
+        onClick={() => run('merge')}
+      >
+        Merge into current
       </button>
-      <button role="menuitem" onClick={() => run('cherryPick')}>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={isDetached}
+        title={isDetached ? 'Checkout a branch before cherry-picking' : undefined}
+        onClick={() => run('cherryPick')}
+      >
         Cherry-pick onto current
       </button>
     </div>

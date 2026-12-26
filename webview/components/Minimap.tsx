@@ -1,7 +1,10 @@
-import { useRef } from 'preact/hooks';
+import { memo } from 'preact/compat';
+import { useMemo, useRef } from 'preact/hooks';
+import type { JSX } from 'preact';
 import type { GraphLayout } from '../../src/graphLayout';
 import type { Viewport } from '../../src/types';
-import { clamp } from '../utils';
+import { getGraphPalette } from '../theme';
+import { clamp, clampViewportToBounds } from '../utils';
 
 interface MinimapProps {
   layout: GraphLayout;
@@ -13,7 +16,7 @@ interface MinimapProps {
   onViewportChange: (viewport: Viewport) => void;
 }
 
-export function Minimap({
+export const Minimap = memo(function Minimap({
   layout,
   viewport,
   viewSize,
@@ -23,8 +26,9 @@ export function Minimap({
   onViewportChange,
 }: MinimapProps) {
   const dragging = useRef(false);
+  const palette = getGraphPalette(dark);
   const padX = 32;
-  const padY = 20;
+  const padY = 18;
   const vbX = -padX;
   const vbY = -padY;
   const vbW = Math.max(layout.width, 320) + padX * 2;
@@ -37,12 +41,13 @@ export function Minimap({
     height: viewSize.height / viewport.k,
   };
 
-  const clientToWorld = (event: { clientX: number; clientY: number; currentTarget: SVGSVGElement }) => {
+  const nodes = useMemo(() => Array.from(layout.nodes.values()), [layout]);
+
+  const updateFromEvent = (event: JSX.TargetedPointerEvent<SVGSVGElement>) => {
     const svg = event.currentTarget;
     const box = svg.getBoundingClientRect();
-    if (box.width === 0 || box.height === 0) return null;
+    if (box.width === 0 || box.height === 0) return;
 
-    // Account for preserveAspectRatio="xMidYMid meet" letterboxing.
     const scale = Math.min(box.width / vbW, box.height / vbH);
     const renderedW = vbW * scale;
     const renderedH = vbH * scale;
@@ -51,41 +56,37 @@ export function Minimap({
 
     const fx = clamp((event.clientX - box.left - offsetX) / renderedW, 0, 1);
     const fy = clamp((event.clientY - box.top - offsetY) / renderedH, 0, 1);
-    return {
-      x: vbX + fx * vbW,
-      y: vbY + fy * vbH,
-    };
+    const pointX = vbX + fx * vbW;
+    const pointY = vbY + fy * vbH;
+
+    onViewportChange(
+      clampViewportToBounds(
+        {
+          x: viewSize.width / 2 - pointX * viewport.k,
+          y: viewSize.height / 2 - pointY * viewport.k,
+          k: viewport.k,
+        },
+        { width: layout.width, height: layout.height },
+        viewSize,
+        48,
+      ),
+    );
   };
 
-  const updateFromEvent = (event: { clientX: number; clientY: number; currentTarget: SVGSVGElement }) => {
-    const point = clientToWorld(event);
-    if (!point) return;
-    onViewportChange({
-      x: viewSize.width / 2 - point.x * viewport.k,
-      y: viewSize.height / 2 - point.y * viewport.k,
-      k: viewport.k,
-    });
-  };
-
-  const railGuide = dark ? 'rgba(240, 246, 252, 0.06)' : 'rgba(31, 35, 40, 0.07)';
-  const vpFill = dark ? 'rgba(88, 166, 255, 0.14)' : 'rgba(9, 105, 218, 0.12)';
-  const vpStroke = dark ? '#58a6ff' : '#0969da';
+  const vpFill = dark ? 'rgba(88, 166, 255, 0.14)' : 'rgba(11, 92, 173, 0.12)';
+  const countText =
+    loadedCommits !== undefined && totalCommits !== undefined
+      ? `${loadedCommits}/${totalCommits} · ${Math.round(viewport.k * 100)}%`
+      : `${Math.round(viewport.k * 100)}%`;
 
   return (
-    <div className="minimap">
-      <div className="minimap-header">
-        <span className="minimap-label">Minimap</span>
-        <span className="minimap-meta">
-          {loadedCommits !== undefined && totalCommits !== undefined
-            ? `${loadedCommits}/${totalCommits} commits`
-            : `${layout.nodes.size} commits`}{' '}
-          · {Math.round(viewport.k * 100)}%
-        </span>
-      </div>
+    <div className="minimap" role="region" aria-label="Graph minimap">
       <svg
         viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
         preserveAspectRatio="xMidYMid meet"
         className="minimap-svg"
+        role="img"
+        aria-label="Minimap overview"
         onPointerDown={(event) => {
           dragging.current = true;
           try {
@@ -93,11 +94,11 @@ export function Minimap({
           } catch {
             // Synthetic/pointerless events still need the click to apply.
           }
-          updateFromEvent(event as unknown as { clientX: number; clientY: number; currentTarget: SVGSVGElement });
+          updateFromEvent(event);
         }}
         onPointerMove={(event) => {
           if (!dragging.current) return;
-          updateFromEvent(event as unknown as { clientX: number; clientY: number; currentTarget: SVGSVGElement });
+          updateFromEvent(event);
         }}
         onPointerUp={(event) => {
           dragging.current = false;
@@ -106,9 +107,6 @@ export function Minimap({
           } catch {
             // Ignore releases for pointers that were never captured.
           }
-        }}
-        onClick={(event) => {
-          updateFromEvent(event as unknown as { clientX: number; clientY: number; currentTarget: SVGSVGElement });
         }}
         onPointerCancel={() => {
           dragging.current = false;
@@ -123,7 +121,7 @@ export function Minimap({
             y1={rail.y}
             x2={Math.max(layout.width, 320)}
             y2={rail.y}
-            stroke={railGuide}
+            stroke={palette.railGuide}
             stroke-width="1"
           />
         ))}
@@ -141,7 +139,7 @@ export function Minimap({
           />
         ))}
 
-        {Array.from(layout.nodes.values()).map((node) => (
+        {nodes.map((node) => (
           <circle
             key={node.sha}
             cx={node.x}
@@ -157,14 +155,15 @@ export function Minimap({
           y={world.y}
           width={Math.max(18, world.width)}
           height={Math.max(18, world.height)}
-          rx="6"
+          rx="4"
           fill={vpFill}
-          stroke={vpStroke}
-          stroke-width="2.2"
+          stroke={palette.accent}
+          stroke-width="2"
           vector-effect="non-scaling-stroke"
           pointer-events="none"
         />
       </svg>
+      <span className="minimap-meta">{countText}</span>
     </div>
   );
-}
+});
