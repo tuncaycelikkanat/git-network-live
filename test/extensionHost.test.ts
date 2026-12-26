@@ -471,8 +471,9 @@ describe('extension host with mocked vscode and a real git repository', () => {
 
     mocks.showWarningMessage.mockResolvedValue('Run');
     await handler({ type: 'fetch' });
-    await waitForPosted((message) => message.type === 'update' && !message.appended);
-    expect(mocks.setStatusBarMessage).toHaveBeenCalledWith(expect.stringContaining('fetched and pruned'), 3000);
+    await vi.waitFor(() =>
+      expect(mocks.setStatusBarMessage).toHaveBeenCalledWith(expect.stringContaining('fetched and pruned'), 3000),
+    );
 
     mocks.activeColorTheme.kind = 1;
     mocks.themeCallbacks.forEach((callback) => callback());

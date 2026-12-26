@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'preact/hooks';
 import type { Commit } from '../../src/types';
 import { shortSha } from '../utils';
 
@@ -15,9 +16,27 @@ interface ContextMenuProps {
 }
 
 export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, onAction }: ContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
   const canMerge = currentBranch === null || targetRef !== currentBranch;
   const left = Math.min(x, window.innerWidth - 260);
   const top = Math.min(y, window.innerHeight - 330);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown, true);
+    };
+  }, [onClose]);
 
   const run = (action: ContextAction) => {
     onAction(action);
@@ -25,7 +44,7 @@ export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, o
   };
 
   return (
-    <div className="context-menu" style={{ left, top }} role="menu">
+    <div ref={menuRef} className="context-menu" style={{ left, top }} role="menu">
       <div className="context-header">{shortSha(commit.sha, 10)}</div>
       <button role="menuitem" onClick={() => run('copySha')}>
         Copy SHA

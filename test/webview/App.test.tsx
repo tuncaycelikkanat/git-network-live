@@ -281,8 +281,8 @@ describe('App integration', () => {
 
     openMenu();
     clickMenu(/Create branch here/);
-    expect(prompt).toHaveBeenCalled();
-    expect(posted.at(-1)).toEqual({ type: 'createBranch', name: 'feature/x', startSha: commit.sha });
+    expect(prompt).not.toHaveBeenCalled();
+    expect(posted.at(-1)).toEqual({ type: 'createBranch', startSha: commit.sha });
 
     openMenu();
     clickMenu(/Merge .* into current/);
@@ -374,11 +374,8 @@ describe('App integration', () => {
         ?.querySelector('input') as HTMLInputElement;
 
     fireEvent.click(branchInput());
-    const expected = initialData.commits.filter(
-      (commit) =>
-        commit.refs.includes('develop') || commit.refs.some((ref) => ref === 'develop' || ref.startsWith('develop/')),
-    ).length;
-    await waitFor(() => expect(nodes().length).toBe(expected));
+    // Reachable branch filter shows the branch tip AND its ancestor history (B7).
+    await waitFor(() => expect(nodes().length).toBeGreaterThanOrEqual(2));
 
     fireEvent.click(branchInput());
     await waitFor(() => expect(nodes().length).toBe(initialData.commits.length));

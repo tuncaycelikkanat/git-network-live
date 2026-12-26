@@ -78,6 +78,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const didInitialFitRef = useRef(false);
   const lastLayoutKeyRef = useRef('');
   const lastFullscreenRef = useRef(fullscreen);
+  const lastFocusTokenRef = useRef(focusToken);
 
   const applyFit = useCallback(() => {
     const padding = 48;
@@ -137,7 +138,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   }, [fullscreen, layout, size, applyFit]);
 
   useEffect(() => {
-    if (focusToken === 0) return;
+    if (focusToken === 0 || focusToken === lastFocusTokenRef.current) return;
+    lastFocusTokenRef.current = focusToken;
     const nodes = Array.from(layout.nodes.values());
     if (nodes.length === 0) return;
     const latest = nodes.reduce((best, node) => (node.date >= best.date ? node : best));
@@ -145,7 +147,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const x = layout.width < size.width ? (size.width - layout.width) / 2 : size.width - 140 - latest.x;
     const y = size.height / 2 - latest.y;
     onViewportChange({ x, y, k });
-  }, [focusToken, layout, size, onViewportChange]);
+  }, [focusToken]);
 
   const visible = useMemo(
     () => ({
