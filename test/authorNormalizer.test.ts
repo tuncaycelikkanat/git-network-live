@@ -237,6 +237,19 @@ describe('authorNormalizer', () => {
     expect(second.commitCount).toBe(1);
     expect(first).not.toBe(second);
   });
+
+  it('prefers full descriptive names over usernames or short aliases when merging identities', () => {
+    const registry = new AuthorRegistry();
+    registry.resolve('eeelifsu', 'elif@example.com');
+    const elif = registry.resolve('Elifsu Dallı', 'elif@example.com');
+    expect(elif.name).toBe('Elifsu Dallı');
+    expect(elif.commitCount).toBe(2);
+
+    registry.resolve('Kerem0Acar', '123+Kerem0Acar@users.noreply.github.com');
+    const kerem = registry.resolve('Kerem Acar', 'kerem@example.com');
+    expect(kerem.name).toBe('Kerem Acar');
+    expect(kerem.commitCount).toBe(2);
+  });
 });
 
 function hashKey(value: string): number {

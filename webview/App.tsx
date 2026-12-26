@@ -579,6 +579,8 @@ export function App() {
             viewport={viewport}
             viewSize={canvasSize}
             dark={theme === 'dark'}
+            loadedCommits={loadedCommits}
+            totalCommits={totalCommits}
             onViewportChange={updateViewport}
           />
         </div>

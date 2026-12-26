@@ -490,6 +490,17 @@ describe('showFileContent', () => {
     expect(await showFileContent(repo, 'does-not-exist', 'a.txt')).toBe('');
     expect(base).not.toBe(head);
   });
+
+  it('returns unescaped Turkish/Unicode filenames from getCommitFiles and reads their content', async () => {
+    const repo = initRepo();
+    write(repo, 'türkçe dosya.txt', 'merhaba dünya\n');
+    const head = commit(repo, 'feat: unicode filename');
+
+    const files = await getCommitFiles(repo, head);
+    expect(files).toHaveLength(1);
+    expect(files[0].path).toBe('türkçe dosya.txt');
+    expect(await showFileContent(repo, head, files[0].path)).toBe('merhaba dünya\n');
+  });
 });
 
 describe('LRUCache', () => {

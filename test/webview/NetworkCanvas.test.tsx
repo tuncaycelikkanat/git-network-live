@@ -210,7 +210,7 @@ describe('NetworkCanvas interactions', () => {
     expect(onViewportChange).not.toHaveBeenCalled();
   });
 
-  it('renders the empty state and the fully-loaded footer', () => {
+  it('renders the empty state and hides the floating load-more pill when fully loaded', () => {
     const graph = buildGraphLayout([]);
     const { container, onViewportChange } = renderCanvas(graph, {
       hasMore: false,
@@ -218,7 +218,7 @@ describe('NetworkCanvas interactions', () => {
       totalCommits: 0,
     });
     expect(container.querySelector('.canvas-empty')?.textContent).toContain('No commits to display');
-    expect(container.querySelector('.canvas-footer')?.textContent).toContain('All commits loaded · 0/0');
+    expect(container.querySelector('.canvas-footer')).toBeNull();
     expect(onViewportChange).not.toHaveBeenCalled();
   });
 });

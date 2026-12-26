@@ -487,4 +487,22 @@ describe('graphLayout', () => {
     expect(layout.nodes.get(b1.sha)!.x).toBeGreaterThan(layout.nodes.get(a4.sha)!.x);
     expect(layout.nodes.get(b2.sha)!.x).toBeGreaterThan(layout.nodes.get(b1.sha)!.x);
   });
+
+  it('keeps children strictly to the right of parents even with clock-skewed timestamps', () => {
+    const parent = base({
+      sha: '4000000000000000000000000000000000000001',
+      date: 1_700_100_000_000,
+    });
+    const child = base({
+      sha: '4000000000000000000000000000000000000002',
+      parents: [parent.sha],
+      date: 1_700_000_000_000, // Earlier than parent!
+    });
+
+    const branchLayout = buildGraphLayout([child, parent], { layoutMode: 'branch' });
+    expect(branchLayout.nodes.get(child.sha)!.x).toBeGreaterThan(branchLayout.nodes.get(parent.sha)!.x);
+
+    const authorLayout = buildGraphLayout([child, parent], { layoutMode: 'author' });
+    expect(authorLayout.nodes.get(child.sha)!.x).toBeGreaterThan(authorLayout.nodes.get(parent.sha)!.x);
+  });
 });

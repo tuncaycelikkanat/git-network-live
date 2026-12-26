@@ -8,10 +8,20 @@ interface MinimapProps {
   viewport: Viewport;
   viewSize: { width: number; height: number };
   dark?: boolean;
+  loadedCommits?: number;
+  totalCommits?: number;
   onViewportChange: (viewport: Viewport) => void;
 }
 
-export function Minimap({ layout, viewport, viewSize, dark = true, onViewportChange }: MinimapProps) {
+export function Minimap({
+  layout,
+  viewport,
+  viewSize,
+  dark = true,
+  loadedCommits,
+  totalCommits,
+  onViewportChange,
+}: MinimapProps) {
   const dragging = useRef(false);
   const padX = 32;
   const padY = 20;
@@ -66,7 +76,10 @@ export function Minimap({ layout, viewport, viewSize, dark = true, onViewportCha
       <div className="minimap-header">
         <span className="minimap-label">Minimap</span>
         <span className="minimap-meta">
-          {layout.nodes.size} commits · {Math.round(viewport.k * 100)}%
+          {loadedCommits !== undefined && totalCommits !== undefined
+            ? `${loadedCommits}/${totalCommits} commits`
+            : `${layout.nodes.size} commits`}{' '}
+          · {Math.round(viewport.k * 100)}%
         </span>
       </div>
       <svg

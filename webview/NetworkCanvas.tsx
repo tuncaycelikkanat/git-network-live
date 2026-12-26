@@ -48,8 +48,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   onContextMenu,
   hasMore,
   loadingMore,
-  loadedCommits,
-  totalCommits,
+  loadedCommits: _loadedCommits,
+  totalCommits: _totalCommits,
   onLoadMore,
   onSizeChange,
   focusToken,
@@ -622,17 +622,13 @@ export const NetworkCanvas = memo(function NetworkCanvas({
           </div>
         )}
 
-        <div className="canvas-footer" onPointerDown={(event) => event.stopPropagation()}>
-          {hasMore ? (
+        {hasMore && (
+          <div className="canvas-footer" onPointerDown={(event) => event.stopPropagation()}>
             <button className="btn" onClick={onLoadMore} disabled={loadingMore}>
               {loadingMore ? 'Loading…' : `Load more (+${loadMoreStep})`}
             </button>
-          ) : (
-            <span className="muted">
-              All commits loaded · {loadedCommits}/{totalCommits}
-            </span>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
