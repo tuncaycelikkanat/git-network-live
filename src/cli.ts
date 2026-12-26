@@ -1,6 +1,7 @@
 import { parseArgs } from 'util';
 import { analyzeSnapshot, buildHealthReport, meetsSeverity, paginateFindings, type Severity } from './findings';
 import { collectRepoSnapshot } from './snapshotCollector';
+import { startMcpStdioServer } from './mcp';
 
 const VALID_SEVERITIES = new Set<Severity>(['info', 'warn', 'error']);
 
@@ -25,6 +26,7 @@ const HELP_TEXT = `Usage:
   git-network-live health   [--repo .] [--limit 2000] [--json] [--fail-on warn|error]
   git-network-live findings [--repo .] [--limit 20] [--min-severity info|warn|error] [--rule id] [--cursor c] [--json] [--fail-on warn|error]
   git-network-live explain  <finding-id> [--repo .] [--limit 2000] [--json]
+  git-network-live mcp      Start read-only MCP server over stdio
 
 Exit codes:
   0  OK (no findings above --fail-on threshold)
@@ -78,6 +80,10 @@ export async function runCli(
   }
 
   const [command, arg1] = parsed.positionals;
+  if (command === 'mcp') {
+    startMcpStdioServer();
+    return 0;
+  }
   if (command !== 'health' && command !== 'findings' && command !== 'explain') {
     io.err(`Unknown command: "${command}"`);
     io.err(HELP_TEXT);
