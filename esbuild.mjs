@@ -30,6 +30,17 @@ const cliConfig = {
   },
 };
 
+const mcpConfig = {
+  ...common,
+  entryPoints: ['src/mcp.ts'],
+  outfile: 'out/mcp.js',
+  platform: 'node',
+  format: 'cjs',
+  banner: {
+    js: '#!/usr/bin/env node',
+  },
+};
+
 const webviewConfig = {
   ...common,
   entryPoints: ['webview/index.tsx'],
@@ -47,6 +58,7 @@ async function run() {
     for (const file of [
       'out/extension.js.map',
       'out/cli.js.map',
+      'out/mcp.js.map',
       'webview/dist/webview.js.map',
       'webview/dist/webview.css.map',
     ]) {
@@ -57,16 +69,18 @@ async function run() {
   if (watch) {
     const extensionCtx = await esbuild.context(extensionConfig);
     const cliCtx = await esbuild.context(cliConfig);
+    const mcpCtx = await esbuild.context(mcpConfig);
     const webviewCtx = await esbuild.context(webviewConfig);
-    await Promise.all([extensionCtx.watch(), cliCtx.watch(), webviewCtx.watch()]);
+    await Promise.all([extensionCtx.watch(), cliCtx.watch(), mcpCtx.watch(), webviewCtx.watch()]);
     console.log('watching for changes...');
     return;
   }
 
   await esbuild.build(extensionConfig);
   await esbuild.build(cliConfig);
+  await esbuild.build(mcpConfig);
   await esbuild.build(webviewConfig);
-  console.log('built out/extension.js, out/cli.js and webview/dist/webview.js');
+  console.log('built out/extension.js, out/cli.js, out/mcp.js and webview/dist/webview.js');
 }
 
 run().catch((error) => {
