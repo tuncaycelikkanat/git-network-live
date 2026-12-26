@@ -227,10 +227,18 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
   const railByChain = new Map<number, number>();
   const railLabels = new Map<number, string>();
 
-  // Main/master stays on rail 0, develop on rail 1 when present.
+  // Reserve rail 0 exclusively for main/master and rail 1 for develop/dev when present,
+  // so feature/fix branches ALWAYS open downward below develop and never jump up onto main.
+  const hasMainRail = chains.some((c) => c.priority === 0);
+  const hasDevelopRail = chains.some((c) => c.priority === 1);
+  const featureStartRail = (hasMainRail ? 1 : 0) + (hasDevelopRail ? 1 : 0);
+
   for (const chain of chains) {
+    const startRail = chain.priority === 0 ? 0 : chain.priority === 1 ? (hasMainRail ? 1 : 0) : featureStartRail;
+    while (railSpans.length <= startRail) {
+      railSpans.push([]);
+    }
     let chosen = -1;
-    const startRail = chain.priority === 0 ? 0 : 0;
     for (let r = startRail; r < railSpans.length; r += 1) {
       const overlaps = railSpans[r].some(
         (span) => !(chain.maxX + RAIL_PAD < span.minX || chain.minX - RAIL_PAD > span.maxX),
@@ -378,8 +386,8 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   const yBySha = new Map<string, number>();
   const rails: LayoutRail[] = [];
   let totalHeight = 160;
-  const topPad = mode === 'branch' ? 104 : 24;
-  const bottomBadgePad = 128;
+  const topPad = mode === 'branch' ? 148 : 24;
+  const bottomBadgePad = 196;
 
   if (mode === 'branch') {
     for (let r = 0; r < branchInfo.railCount; r += 1) {
