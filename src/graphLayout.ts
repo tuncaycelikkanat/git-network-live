@@ -327,31 +327,30 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     };
   }
 
-  // Compact time axis: normal spacing up to maxGapSeconds, then capped.
+  // Compact monotonic time axis: group commits by timestamp, sort each group
+  // parent-before-child, and advance `cursorX` strictly past every previous
+  // commit so a burst of same-second commits NEVER overlaps the next group.
   const times = Array.from(new Set(commits.map((commit) => commit.date))).sort((a, b) => a - b);
-  const timeX = new Map<number, number>();
-  let x = 0;
-  let previous: number | undefined;
-  let compressedGapCount = 0;
-  for (const time of times) {
-    if (previous !== undefined) {
-      const gapSeconds = Math.max(0, (time - previous) / 1000);
-      if (gapSeconds > maxGapSeconds) compressedGapCount += 1;
-      x += Math.max(minSlot, Math.min(gapSeconds, maxGapSeconds) * pxPerSecond);
-    }
-    timeX.set(time, x);
-    previous = time;
-  }
-
-  // Break same-timestamp ties in parent-before-child order (left to right).
   const commitsByTime = new Map<number, LayoutCommit[]>();
   for (const commit of commits) {
     const group = commitsByTime.get(commit.date);
     if (group) group.push(commit);
     else commitsByTime.set(commit.date, [commit]);
   }
-  const tieOrder = new Map<string, number>();
-  for (const group of commitsByTime.values()) {
+
+  const xBySha = new Map<string, number>();
+  let cursorX = 0;
+  let previous: number | undefined;
+  let compressedGapCount = 0;
+
+  for (const time of times) {
+    if (previous !== undefined) {
+      const gapSeconds = Math.max(0, (time - previous) / 1000);
+      if (gapSeconds > maxGapSeconds) compressedGapCount += 1;
+      cursorX += Math.max(minSlot, Math.min(gapSeconds, maxGapSeconds) * pxPerSecond);
+    }
+
+    const group = commitsByTime.get(time) ?? [];
     const bySha = new Map(group.map((commit) => [commit.sha, commit]));
     const seen = new Set<string>();
     const ordered: string[] = [];
@@ -364,12 +363,13 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       ordered.push(sha);
     };
     group.forEach((commit) => visit(commit.sha));
-    ordered.forEach((sha, index) => tieOrder.set(sha, index));
-  }
 
-  const xBySha = new Map<string, number>();
-  for (const commit of commits) {
-    xBySha.set(commit.sha, (timeX.get(commit.date) ?? 0) + (tieOrder.get(commit.sha) ?? 0) * minSlot);
+    ordered.forEach((sha, index) => {
+      if (index > 0) cursorX += minSlot;
+      xBySha.set(sha, cursorX);
+    });
+
+    previous = time;
   }
 
   const branchInfo = assignBranchRails(commits, xBySha);
