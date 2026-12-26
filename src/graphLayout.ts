@@ -380,14 +380,56 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     previous = time;
   }
 
+  // Topological relaxation: real-world repos occasionally contain commits whose
+  // author timestamp is earlier than a parent (rebase, cherry-pick, skewed clock).
+  // Push any such child strictly past its parents so arrows always flow left -> right.
+  const allShas = new Set(commits.map((c) => c.sha));
+  for (let pass = 0; pass < commits.length; pass += 1) {
+    let changed = false;
+    for (const commit of commits) {
+      let minChildX = xBySha.get(commit.sha) ?? 0;
+      for (const parentSha of commit.parents) {
+        if (!allShas.has(parentSha)) continue;
+        const parentX = xBySha.get(parentSha) ?? 0;
+        if (minChildX < parentX + minSlot) {
+          minChildX = parentX + minSlot;
+        }
+      }
+      if (minChildX > (xBySha.get(commit.sha) ?? 0)) {
+        xBySha.set(commit.sha, minChildX);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
   const branchInfo = assignBranchRails(commits, xBySha);
+
+  // Measure longest visible vertical badge so top/bottom padding fits exactly without clipping.
+  const badgeHeightFor = (commit: LayoutCommit): number => {
+    const refs = filterRefs(commit, options).slice(0, 2);
+    let maxLen = 0;
+    for (const ref of refs) {
+      const display = commit.refKinds?.[ref] === 'tag' ? `◆ ${ref}` : ref;
+      const clampedLen = Math.min(28, display.length);
+      const len = Math.max(40, clampedLen * 5.8 + 14) + 22;
+      if (len > maxLen) maxLen = len;
+    }
+    return maxLen;
+  };
+
+  let maxTopBadge = 0;
+  for (const commit of commits) {
+    if (mode === 'branch' && (branchInfo.railBySha.get(commit.sha) ?? 0) === 0) {
+      maxTopBadge = Math.max(maxTopBadge, badgeHeightFor(commit));
+    }
+  }
 
   // Compute Y coordinates & rails metadata based on layoutMode.
   const yBySha = new Map<string, number>();
   const rails: LayoutRail[] = [];
   let totalHeight = 160;
-  const topPad = mode === 'branch' ? 148 : 24;
-  const bottomBadgePad = 196;
+  const topPad = mode === 'branch' ? Math.max(36, maxTopBadge + 16) : 24;
 
   if (mode === 'branch') {
     for (let r = 0; r < branchInfo.railCount; r += 1) {
@@ -402,15 +444,22 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
         label: branchInfo.railLabels.get(r),
       });
     }
+    let maxBottomY = topPad + branchInfo.railCount * railHeight + 36;
     for (const commit of commits) {
       const r = branchInfo.railBySha.get(commit.sha) ?? 0;
-      yBySha.set(commit.sha, topPad + r * railHeight + railHeight / 2);
+      const y = topPad + r * railHeight + railHeight / 2;
+      yBySha.set(commit.sha, y);
+      if (r > 0) {
+        const badgeH = badgeHeightFor(commit);
+        if (badgeH > 0) maxBottomY = Math.max(maxBottomY, y + badgeH + 16);
+      }
     }
-    totalHeight = Math.max(topPad + branchInfo.railCount * railHeight + bottomBadgePad, 160);
+    totalHeight = Math.max(maxBottomY, 160);
   } else {
     // Author swimlane mode WITH sub-lanes per parallel branch inside each author!
     const subLaneHeight = 36;
     let cursorY = 0;
+    let maxBottomY = 160;
     for (const lane of lanes) {
       const laneCommits = commits.filter((c) => c.authorKey === lane.key);
       const subInfo = assignBranchRails(laneCommits, xBySha);
@@ -421,7 +470,10 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       const innerTop = cursorY + (bandHeight - (subInfo.railCount - 1) * subLaneHeight) / 2;
       for (const commit of laneCommits) {
         const sub = subInfo.railBySha.get(commit.sha) ?? 0;
-        yBySha.set(commit.sha, innerTop + sub * subLaneHeight);
+        const y = innerTop + sub * subLaneHeight;
+        yBySha.set(commit.sha, y);
+        const badgeH = badgeHeightFor(commit);
+        if (badgeH > 0) maxBottomY = Math.max(maxBottomY, y + badgeH + 16);
       }
       rails.push({
         index: lane.index,
@@ -432,7 +484,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       });
       cursorY += bandHeight;
     }
-    totalHeight = Math.max(cursorY + 40, 160);
+    totalHeight = Math.max(cursorY + 40, maxBottomY, 160);
   }
 
   const nodes = new Map<string, LayoutNode>();
