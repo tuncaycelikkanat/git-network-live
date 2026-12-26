@@ -1,0 +1,559 @@
+import { createHash } from 'crypto';
+import type { RawCommit } from './gitService';
+
+export type Severity = 'error' | 'warn' | 'info';
+export type Confidence = 'certain' | 'likely' | 'heuristic';
+
+export type RuleId = 'clock-skew' | 'empty-commit' | 'noop-merge' | 'identity-split' | 'behind-stale' | 'upstream-gone';
+
+export interface FindingEvidence {
+  fact: string;
+  count?: number;
+  sha?: string;
+  value?: string | number;
+}
+
+export interface FindingFix {
+  risk: 'none' | 'local_write' | 'shared_history';
+  needs_human: boolean;
+  hint: string;
+  argv?: string[];
+}
+
+export interface Finding {
+  id: string;
+  rule: RuleId;
+  sev: Severity;
+  conf: Confidence;
+  summary: string;
+  evidence: FindingEvidence[];
+  untrusted: Record<string, string[] | string>;
+  benign: string[];
+  fix: FindingFix;
+}
+
+export interface RefSnapshot {
+  name: string;
+  kind: 'local' | 'remote' | 'tag';
+  sha: string;
+  /** Committer timestamp in ms. */
+  committerDate: number;
+  /** Upstream track string from %(upstream:track), e.g. "[gone]", "[behind 4]". */
+  track?: string;
+  ahead?: number;
+  behind?: number;
+}
+
+export interface RepoSnapshot {
+  repoRoot: string;
+  defaultBranch: string | null;
+  branch: string | null;
+  commits: RawCommit[];
+  totalCommits: number;
+  refs: RefSnapshot[];
+  shallow: boolean;
+  nowMs: number;
+  fetchedAt?: string | null;
+  aheadBehindSupported?: boolean;
+}
+
+export interface FindingsOptions {
+  clockSkewToleranceMs?: number;
+  staleDays?: number;
+  behindThreshold?: number;
+  disabledRules?: RuleId[];
+}
+
+export interface SkippedRule {
+  rule: string;
+  why: string;
+}
+
+export interface HealthReport {
+  v: 1;
+  scope: {
+    refs: number;
+    commits: number;
+    total: number;
+    shallow: boolean;
+    default_branch: string | null;
+    fetched_at: string | null;
+  };
+  counts: Record<Severity, number>;
+  top: Array<{ id: string; rule: RuleId; sev: Severity; conf: Confidence }>;
+  skipped: SkippedRule[];
+  truncated: boolean;
+}
+
+export interface FindingsPage {
+  v: 1;
+  items: Finding[];
+  next_cursor: string | null;
+  truncated: boolean;
+}
+
+const SEVERITY_RANK: Record<Severity, number> = { info: 0, warn: 1, error: 2 };
+const CONFIDENCE_RANK: Record<Confidence, number> = { heuristic: 0, likely: 1, certain: 2 };
+const DEFAULT_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
+const DEFAULT_STALE_DAYS = 30;
+const DEFAULT_BEHIND_THRESHOLD = 20;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const BIDI_AND_ZW_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF]/g;
+
+function stripAnsiEscape(value: string): string {
+  let out = '';
+  let i = 0;
+  while (i < value.length) {
+    if (value.charCodeAt(i) === 0x1b && value[i + 1] === '[') {
+      i += 2;
+      while (i < value.length) {
+        const ch = value.charCodeAt(i++);
+        if ((ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a)) break;
+      }
+      continue;
+    }
+    out += value[i++];
+  }
+  return out;
+}
+
+/**
+ * Strip control chars, ANSI escape sequences, bidi overrides, and zero-width chars,
+ * then truncate untrusted git strings to protect AI agents from prompt injection.
+ */
+export function sanitizeUntrusted(value: string, maxLen = 80): string {
+  const withoutAnsi = stripAnsiEscape(value ?? '').replace(BIDI_AND_ZW_RE, '');
+  let cleaned = '';
+  for (let i = 0; i < withoutAnsi.length; i += 1) {
+    const code = withoutAnsi.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      cleaned += ' ';
+    } else {
+      cleaned += withoutAnsi[i];
+    }
+  }
+  const collapsed = cleaned.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 1)}…`;
+}
+
+export function stableFindingId(rule: RuleId, keys: string[]): string {
+  const normalized = [...keys].sort().join('|');
+  const digest = createHash('sha256').update(`${rule}:${normalized}`).digest('hex').slice(0, 6);
+  return `f-${digest}`;
+}
+
+function foldForSimilarity(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Identity comparison key that preserves digits so `dev1` and `dev2` remain distinct.
+ */
+function identityCompareKey(name: string): string {
+  return foldForSimilarity(name).replace(/[^a-z0-9]/g, '');
+}
+
+function parseNoreplyEmail(email: string): string | null {
+  const match = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i.exec(email.trim());
+  return match ? foldForSimilarity(match[1]) : null;
+}
+
+function isProtectedOrRelease(name: string, defaultBranch: string | null): boolean {
+  if (defaultBranch && name === defaultBranch) return true;
+  return name === 'main' || name === 'master' || name === 'develop' || name.startsWith('release/');
+}
+
+function checkClockSkew(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>, toleranceMs: number): Finding[] {
+  const findings: Finding[] = [];
+  for (const commit of snapshot.commits) {
+    if (commit.committerDate === undefined) continue;
+    for (const parentSha of commit.parents) {
+      const parent = bySha.get(parentSha);
+      if (!parent || parent.committerDate === undefined) continue;
+      if (commit.committerDate + toleranceMs < parent.committerDate) {
+        const deltaMin = Math.round((parent.committerDate - commit.committerDate) / 60_000);
+        findings.push({
+          id: stableFindingId('clock-skew', [commit.sha, parent.sha]),
+          rule: 'clock-skew',
+          sev: 'warn',
+          conf: 'certain',
+          summary: 'Commit timestamp is earlier than its parent',
+          evidence: [
+            { fact: 'child_older_than_parent', sha: commit.sha.slice(0, 8), value: `${deltaMin}m` },
+            { fact: 'parent_sha', sha: parent.sha.slice(0, 8) },
+          ],
+          untrusted: {
+            commit: commit.sha.slice(0, 8),
+            subject: sanitizeUntrusted(commit.subject),
+          },
+          benign: ['system clock drift', 'manual GIT_COMMITTER_DATE override'],
+          fix: {
+            risk: 'none',
+            needs_human: false,
+            hint: 'informational only; verify contributor system clock if unexpected',
+          },
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+function checkEmptyCommits(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>): Finding[] {
+  const findings: Finding[] = [];
+  for (const commit of snapshot.commits) {
+    if (commit.parents.length !== 1 || !commit.tree) continue;
+    const parent = bySha.get(commit.parents[0]);
+    if (!parent?.tree) continue;
+    if (commit.tree === parent.tree) {
+      findings.push({
+        id: stableFindingId('empty-commit', [commit.sha]),
+        rule: 'empty-commit',
+        sev: 'info',
+        conf: 'certain',
+        summary: 'Commit introduces no tree changes relative to its parent',
+        evidence: [{ fact: 'tree_equals_parent', sha: commit.sha.slice(0, 8) }],
+        untrusted: {
+          commit: commit.sha.slice(0, 8),
+          subject: sanitizeUntrusted(commit.subject),
+        },
+        benign: ['intentional CI trigger (--allow-empty)'],
+        fix: {
+          risk: 'none',
+          needs_human: false,
+          hint: 'keep if intentional; otherwise avoid empty commits in PR history',
+        },
+      });
+    }
+  }
+  return findings;
+}
+
+function checkNoopMerges(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>): Finding[] {
+  const findings: Finding[] = [];
+  for (const commit of snapshot.commits) {
+    if (commit.parents.length < 2 || !commit.tree) continue;
+    const firstParent = bySha.get(commit.parents[0]);
+    if (!firstParent?.tree) continue;
+    if (commit.tree === firstParent.tree) {
+      findings.push({
+        id: stableFindingId('noop-merge', [commit.sha]),
+        rule: 'noop-merge',
+        sev: 'warn',
+        conf: 'certain',
+        summary: 'Merge commit leaves first-parent tree unchanged',
+        evidence: [
+          { fact: 'merge_tree_equals_first_parent', sha: commit.sha.slice(0, 8) },
+          { fact: 'parent_count', count: commit.parents.length },
+        ],
+        untrusted: {
+          commit: commit.sha.slice(0, 8),
+          subject: sanitizeUntrusted(commit.subject),
+        },
+        benign: ['intentional -s ours merge', 'back-merge of already-contained release'],
+        fix: {
+          risk: 'none',
+          needs_human: true,
+          hint: 'confirm the merge was not a reversed or duplicate integration',
+        },
+      });
+    }
+  }
+  return findings;
+}
+
+function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
+  // Collect raw (name, email) pairs deterministically (independent of commit order).
+  const countByPair = new Map<string, { name: string; email: string; count: number }>();
+  for (const commit of snapshot.commits) {
+    const name = commit.authorName.trim();
+    const email = commit.authorEmail.trim().toLowerCase();
+    const key = `${name}\0${email}`;
+    const existing = countByPair.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      countByPair.set(key, { name, email, count: 1 });
+    }
+  }
+
+  const pairs = Array.from(countByPair.values()).sort(
+    (a, b) => a.email.localeCompare(b.email) || a.name.localeCompare(b.name),
+  );
+  if (pairs.length < 2) return [];
+
+  // Union-find over raw identities that share either:
+  // 1) exact email (different display name), or
+  // 2) exact folded alphanumeric name WITH digits preserved (different email), or
+  // 3) GitHub noreply username matching folded alphanumeric name.
+  const parent = pairs.map((_, idx) => idx);
+  const find = (x: number): number => {
+    let curr = x;
+    while (parent[curr] !== curr) {
+      parent[curr] = parent[parent[curr]];
+      curr = parent[curr];
+    }
+    return curr;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const reasons = new Map<string, Set<string>>();
+  const addReason = (i: number, j: number, reason: string) => {
+    union(i, j);
+    const key = i < j ? `${i}:${j}` : `${j}:${i}`;
+    const set = reasons.get(key) ?? new Set<string>();
+    set.add(reason);
+    reasons.set(key, set);
+  };
+
+  for (let i = 0; i < pairs.length; i += 1) {
+    const pi = pairs[i];
+    const ki = identityCompareKey(pi.name);
+    const noreplyI = parseNoreplyEmail(pi.email);
+    for (let j = i + 1; j < pairs.length; j += 1) {
+      const pj = pairs[j];
+      const kj = identityCompareKey(pj.name);
+      const noreplyJ = parseNoreplyEmail(pj.email);
+
+      if (pi.email && pi.email === pj.email) {
+        addReason(i, j, 'same_email');
+      } else if (ki.length >= 4 && ki === kj) {
+        addReason(i, j, 'similar_name');
+      } else if ((noreplyI && kj && noreplyI === kj) || (noreplyJ && ki && noreplyJ === ki)) {
+        addReason(i, j, 'noreply_match');
+      }
+    }
+  }
+
+  const groups = new Map<number, number[]>();
+  for (let i = 0; i < pairs.length; i += 1) {
+    const root = find(i);
+    const list = groups.get(root) ?? [];
+    list.push(i);
+    groups.set(root, list);
+  }
+
+  const findings: Finding[] = [];
+  for (const indices of groups.values()) {
+    if (indices.length < 2) continue;
+    const totalCommits = indices.reduce((sum, idx) => sum + pairs[idx].count, 0);
+    const idKeys = indices.map((idx) => `${pairs[idx].name}<${pairs[idx].email}>`);
+    const groupReasons = new Set<string>();
+    for (let a = 0; a < indices.length; a += 1) {
+      for (let b = a + 1; b < indices.length; b += 1) {
+        const key = indices[a] < indices[b] ? `${indices[a]}:${indices[b]}` : `${indices[b]}:${indices[a]}`;
+        const r = reasons.get(key);
+        if (r) for (const item of r) groupReasons.add(item);
+      }
+    }
+    const evidence: FindingEvidence[] = Array.from(groupReasons)
+      .sort()
+      .map((fact) => ({ fact, count: totalCommits }));
+    const names = Array.from(new Set(indices.map((idx) => sanitizeUntrusted(pairs[idx].name)))).sort();
+
+    findings.push({
+      id: stableFindingId('identity-split', idKeys),
+      rule: 'identity-split',
+      sev: 'warn',
+      conf: 'likely',
+      summary: `${indices.length} git identities look like one author`,
+      evidence,
+      untrusted: { names },
+      benign: ['two different people with the same name'],
+      fix: {
+        risk: 'local_write',
+        needs_human: true,
+        hint: 'add .mailmap entry to unify contributor identity',
+      },
+    });
+  }
+  return findings;
+}
+
+function checkRefHealth(snapshot: RepoSnapshot, staleDays: number, behindThreshold: number): Finding[] {
+  const findings: Finding[] = [];
+  const staleMs = staleDays * DAY_MS;
+
+  for (const ref of snapshot.refs) {
+    if (ref.kind !== 'local') continue;
+
+    if (ref.track && ref.track.includes('gone')) {
+      findings.push({
+        id: stableFindingId('upstream-gone', [ref.name, ref.sha]),
+        rule: 'upstream-gone',
+        sev: 'warn',
+        conf: 'certain',
+        summary: 'Local branch tracks a deleted remote upstream',
+        evidence: [{ fact: 'upstream_gone', sha: ref.sha.slice(0, 8) }],
+        untrusted: { branch: sanitizeUntrusted(ref.name) },
+        benign: ['PR merged and remote branch deleted'],
+        fix: {
+          risk: 'local_write',
+          needs_human: true,
+          hint: 'review branch status before removing locally',
+        },
+      });
+    }
+
+    if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
+
+    const ageDays = Math.floor((snapshot.nowMs - ref.committerDate) / DAY_MS);
+    const isStale = snapshot.nowMs - ref.committerDate >= staleMs;
+    const isBehind = ref.behind !== undefined && ref.behind >= behindThreshold;
+
+    if (isStale || isBehind) {
+      const evidence: FindingEvidence[] = [];
+      if (isBehind) evidence.push({ fact: 'behind_default', count: ref.behind });
+      if (ref.ahead !== undefined && ref.ahead > 0) evidence.push({ fact: 'ahead_default', count: ref.ahead });
+      if (isStale) evidence.push({ fact: 'age_days', count: ageDays });
+
+      findings.push({
+        id: stableFindingId('behind-stale', [ref.name, ref.sha]),
+        rule: 'behind-stale',
+        sev: isBehind && isStale ? 'warn' : 'info',
+        conf: 'certain',
+        summary:
+          isBehind && isStale
+            ? 'Branch is both behind the default branch and inactive'
+            : isBehind
+              ? 'Branch is significantly behind the default branch'
+              : 'Branch has no recent commits',
+        evidence,
+        untrusted: { branch: sanitizeUntrusted(ref.name) },
+        benign: ['long-lived experiment or archived topic branch'],
+        fix: {
+          risk: 'none',
+          needs_human: true,
+          hint: 'rebase/update if active, or archive if completed',
+        },
+      });
+    }
+  }
+  return findings;
+}
+
+export function sortFindings(findings: Finding[]): Finding[] {
+  return [...findings].sort(
+    (a, b) =>
+      SEVERITY_RANK[b.sev] - SEVERITY_RANK[a.sev] ||
+      CONFIDENCE_RANK[b.conf] - CONFIDENCE_RANK[a.conf] ||
+      a.rule.localeCompare(b.rule) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+export function analyzeSnapshot(
+  snapshot: RepoSnapshot,
+  options: FindingsOptions = {},
+): { findings: Finding[]; skipped: SkippedRule[] } {
+  const disabled = new Set<RuleId>(options.disabledRules ?? []);
+  const bySha = new Map<string, RawCommit>(snapshot.commits.map((c) => [c.sha, c]));
+  const skipped: SkippedRule[] = [];
+  const findings: Finding[] = [];
+
+  if (snapshot.shallow) {
+    skipped.push({ rule: 'clock-skew', why: 'shallow_clone' });
+    skipped.push({ rule: 'empty-commit', why: 'shallow_clone' });
+    skipped.push({ rule: 'noop-merge', why: 'shallow_clone' });
+  } else {
+    if (!disabled.has('clock-skew')) {
+      findings.push(
+        ...checkClockSkew(snapshot, bySha, options.clockSkewToleranceMs ?? DEFAULT_CLOCK_SKEW_TOLERANCE_MS),
+      );
+    }
+    if (!disabled.has('empty-commit')) {
+      findings.push(...checkEmptyCommits(snapshot, bySha));
+    }
+    if (!disabled.has('noop-merge')) {
+      findings.push(...checkNoopMerges(snapshot, bySha));
+    }
+  }
+
+  if (!disabled.has('identity-split')) {
+    findings.push(...checkIdentitySplits(snapshot));
+  }
+
+  if (snapshot.aheadBehindSupported === false) {
+    skipped.push({ rule: 'behind-stale:ahead-behind', why: 'git_version_lt_2_41' });
+  }
+  if (!disabled.has('behind-stale')) {
+    findings.push(
+      ...checkRefHealth(
+        snapshot,
+        options.staleDays ?? DEFAULT_STALE_DAYS,
+        options.behindThreshold ?? DEFAULT_BEHIND_THRESHOLD,
+      ),
+    );
+  }
+
+  return { findings: sortFindings(findings), skipped };
+}
+
+export function buildHealthReport(snapshot: RepoSnapshot, findings: Finding[], skipped: SkippedRule[]): HealthReport {
+  const counts: Record<Severity, number> = { error: 0, warn: 0, info: 0 };
+  for (const f of findings) counts[f.sev] += 1;
+  const sorted = sortFindings(findings);
+  return {
+    v: 1,
+    scope: {
+      refs: snapshot.refs.length,
+      commits: snapshot.commits.length,
+      total: snapshot.totalCommits,
+      shallow: snapshot.shallow,
+      default_branch: snapshot.defaultBranch,
+      fetched_at: snapshot.fetchedAt ?? null,
+    },
+    counts,
+    top: sorted.slice(0, 5).map((f) => ({ id: f.id, rule: f.rule, sev: f.sev, conf: f.conf })),
+    skipped,
+    truncated: snapshot.commits.length < snapshot.totalCommits,
+  };
+}
+
+export function paginateFindings(
+  findings: Finding[],
+  options: { minSeverity?: Severity; rule?: string; limit?: number; cursor?: string } = {},
+): FindingsPage {
+  const minRank = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
+  const filtered = sortFindings(findings).filter((f) => {
+    if (SEVERITY_RANK[f.sev] < minRank) return false;
+    if (options.rule && f.rule !== options.rule) return false;
+    return true;
+  });
+
+  const limit = Math.max(1, Math.min(100, options.limit ?? 20));
+  let offset = 0;
+  if (options.cursor) {
+    const parsed = Number.parseInt(options.cursor, 10);
+    if (Number.isFinite(parsed) && parsed > 0) offset = parsed;
+  }
+
+  const items = filtered.slice(offset, offset + limit);
+  const nextOffset = offset + items.length;
+  const hasMore = nextOffset < filtered.length;
+  return {
+    v: 1,
+    items,
+    next_cursor: hasMore ? String(nextOffset) : null,
+    truncated: hasMore,
+  };
+}
+
+export function meetsSeverity(findings: Finding[], threshold: Severity): boolean {
+  const minRank = SEVERITY_RANK[threshold];
+  return findings.some((f) => SEVERITY_RANK[f.sev] >= minRank);
+}
