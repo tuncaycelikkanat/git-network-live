@@ -72,8 +72,8 @@ describe('buildSvg', () => {
     const longName = 'This Is A Very Long Author Name Indeed';
 
     expect(svg).toContain('fill="#ffffff"');
-    expect(svg).toContain('fill="#eaeef2"');
-    expect(svg).toContain('fill="#24292f"');
+    expect(svg).toContain('fill="#f6f8fa"');
+    expect(svg).toContain('fill="#1f2328"');
     expect(svg).toContain(longName.slice(0, 21) + '…');
     expect(svg).not.toContain(longName);
   });
@@ -163,7 +163,7 @@ describe('exportPng', () => {
     installImage(10, 10, true);
     installCanvas();
 
-    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('SVG rasterisation failed.');
+    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('SVG rasterization failed');
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:svg');
   });
 
@@ -173,7 +173,7 @@ describe('exportPng', () => {
     installImage(10, 10);
     installCanvas({ context: null });
 
-    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('Canvas 2D is unavailable.');
+    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('Canvas 2D is unavailable');
   });
 
   it('rejects when PNG encoding produces no blob', async () => {
@@ -182,6 +182,6 @@ describe('exportPng', () => {
     installImage(10, 10);
     installCanvas({ blob: null });
 
-    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('PNG encoding failed.');
+    await expect(exportPng(layout([commit()]), 2, true)).rejects.toThrow('PNG encoding failed');
   });
 });

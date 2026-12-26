@@ -45,7 +45,7 @@ describe('App integration', () => {
     expect(nodes().length).toBe(initialData.commits.length);
     expect(document.querySelectorAll('.owner-item')).toHaveLength(4);
     expect(document.querySelector('.canvas-footer')?.textContent).toContain('Load more (+20)');
-    expect(document.querySelector('.live-label')?.textContent).toBe('LIVE');
+    expect(document.querySelector('.live-dot.on')).not.toBeNull();
     expect(posted[0]).toEqual({ type: 'ready' });
   });
 
@@ -96,7 +96,7 @@ describe('App integration', () => {
     const expected = initialData.commits.filter((commit) => commit.authorName === activeName).length;
     expect(nodes().length).toBe(expected);
 
-    fireEvent.click(document.querySelector('.chip-button')!);
+    fireEvent.click(document.querySelector('button[aria-label="Filters"]')!);
     fireEvent.click(document.querySelector('.filter-panel .btn.tiny')!);
     await waitFor(() => expect(nodes().length).toBe(initialData.commits.length));
     expect(document.querySelectorAll('.owner-item.active')).toHaveLength(0);
@@ -142,7 +142,7 @@ describe('App integration', () => {
     send({ type: 'compareFiles', a: request.a, b: request.b, files: makeCompareFiles() });
     await waitFor(() => expect(document.querySelectorAll('.file-row').length).toBe(3));
     expect(document.querySelector('.drawer-title')?.textContent).toContain('→');
-    expect(document.querySelector('.drawer-meta')?.textContent).toContain(request.a.slice(0, 8));
+    expect(document.querySelector('.sha-row')?.textContent).toContain(request.a.slice(0, 8));
   });
 
   it('opens the context menu, compares with HEAD and triggers checkout', async () => {
@@ -199,7 +199,7 @@ describe('App integration', () => {
     render(<App />);
     await open();
 
-    fireEvent.click(document.querySelector('.chip-button')!);
+    fireEvent.click(document.querySelector('button[aria-label="Filters"]')!);
     const dates = document.querySelectorAll<HTMLInputElement>('.date-row input');
     const middle = initialData.commits[9];
     const newest = initialData.commits[0];
@@ -214,9 +214,9 @@ describe('App integration', () => {
     await waitFor(() => expect(nodes().length).toBe(initialData.commits.length));
 
     const toolbarButton = (label: string) =>
-      Array.from(document.querySelectorAll('.toolbar .btn')).find((button) => button.textContent === label)!;
+      Array.from(document.querySelectorAll('.toolbar .btn')).find((button) => button.textContent?.includes(label))!;
 
-    fireEvent.click(toolbarButton('Fetch all'));
+    fireEvent.click(toolbarButton('Fetch'));
     expect(posted.at(-1)).toEqual({ type: 'fetch' });
 
     fireEvent.click(toolbarButton('Latest'));
@@ -232,7 +232,10 @@ describe('App integration', () => {
     }
     vi.stubGlobal('Image', FakeImage);
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-    fireEvent.click(toolbarButton('PNG'));
+    fireEvent.click(document.querySelector('button[aria-label="More actions"]')!);
+    fireEvent.click(
+      Array.from(document.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Export PNG'))!,
+    );
     await waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('PNG export failed'));
     expect(getContext).toHaveBeenCalled();
     vi.unstubAllGlobals();
@@ -276,7 +279,7 @@ describe('App integration', () => {
     await waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('SHA copied'));
 
     openMenu();
-    clickMenu(/Copy commit message/);
+    clickMenu(/Copy message/);
     expect(writeText).toHaveBeenLastCalledWith(commit.message);
 
     openMenu();
@@ -285,7 +288,7 @@ describe('App integration', () => {
     expect(posted.at(-1)).toEqual({ type: 'createBranch', startSha: commit.sha });
 
     openMenu();
-    clickMenu(/Merge .* into current/);
+    clickMenu(/Merge into current/);
     expect(posted.at(-1)).toEqual({ type: 'merge', branch: targetRef });
 
     openMenu();
@@ -366,7 +369,7 @@ describe('App integration', () => {
   it('filters branches by remote tracking prefix', async () => {
     render(<App />);
     await open();
-    fireEvent.click(document.querySelector('.chip-button')!);
+    fireEvent.click(document.querySelector('button[aria-label="Filters"]')!);
 
     const branchInput = () =>
       Array.from(document.querySelectorAll('.filter-row'))

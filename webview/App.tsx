@@ -32,10 +32,8 @@ interface ContextMenuState {
 }
 
 function resolveTheme(preference: ExtensionSettings['theme']): 'dark' | 'light' {
-  if (preference === 'github-dark') return 'dark';
-  if (preference === 'github-light') return 'light';
-  if (preference === 'dark') return 'dark';
-  if (preference === 'light') return 'light';
+  if (preference === 'github-dark' || preference === 'dark') return 'dark';
+  if (preference === 'github-light' || preference === 'light') return 'light';
   return document.body.classList.contains('vscode-light') ? 'light' : 'dark';
 }
 
@@ -58,17 +56,22 @@ export function App() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [showAuthors, setShowAuthors] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(true);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('branch');
   const [labelMode, setLabelMode] = useState<LabelMode>('on');
   const [showTags, setShowTags] = useState(true);
   const [highlightedAuthor, setHighlightedAuthor] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [compareA, setCompareA] = useState<string | null>(null);
   const [compareB, setCompareB] = useState<string | null>(null);
   const [files, setFiles] = useState<FileChange[] | null>(null);
   const [compareFiles, setCompareFiles] = useState<FileChange[] | null>(null);
+  const [filesError, setFilesError] = useState<string | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
 
   const [hovered, setHovered] = useState<{ commit: Commit | null; x: number; y: number }>({
     commit: null,
@@ -146,6 +149,7 @@ export function App() {
           setHeadSha(message.data.headSha);
           setCurrentBranch(message.data.branch);
           setLastUpdate(Date.now());
+          setTheme(resolveTheme(message.config.theme));
           setLoadingMore(false);
           if (message.appended) {
             setCommits((previous) => {
@@ -164,10 +168,14 @@ export function App() {
           }
           break;
         case 'commitFiles':
-          if (selectedShaRef.current === message.sha) setFiles(message.files);
+          if (selectedShaRef.current === message.sha) {
+            setFilesError(null);
+            setFiles(message.files);
+          }
           break;
         case 'compareFiles':
           if (compareRef.current.a === message.a && compareRef.current.b === message.b) {
+            setCompareError(null);
             setCompareFiles(message.files);
           }
           break;
@@ -182,6 +190,8 @@ export function App() {
           break;
         case 'error':
           setLoadingMore(false);
+          if (selectedShaRef.current && !files) setFilesError(message.message);
+          if (compareRef.current.a && compareRef.current.b && !compareFiles) setCompareError(message.message);
           showToast(message.message, 'error');
           break;
       }
@@ -201,13 +211,13 @@ export function App() {
         map.set(commit.authorKey, {
           key: commit.authorKey,
           name: commit.authorName,
-          color: commit.authorColorLight,
+          color: theme === 'dark' ? commit.authorColor : commit.authorColorLight,
           count: 1,
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [commits]);
+  }, [commits, theme]);
 
   const branches = useMemo(() => {
     const set = new Set<string>();
@@ -287,7 +297,7 @@ export function App() {
       layoutMode,
       showRemoteRefs: config?.showRemoteRefs ?? true,
       dedupeTrackingRefs: config?.dedupeTrackingRefs ?? true,
-      minSlotPx: 36,
+      minSlotPx: 40,
     });
   }, [filteredCommits, config, layoutMode]);
 
@@ -321,14 +331,65 @@ export function App() {
   const drawerCommit = comparing ? null : selectedCommit;
   const drawerCompare = comparing ? { a: compareA as string, b: compareB as string } : null;
   const drawerFiles = comparing ? compareFiles : files;
-  const drawerLoading = comparing ? !compareFiles : !selectedCommit || !files;
+  const drawerError = comparing ? compareError : filesError;
+  const drawerLoading = !drawerError && (comparing ? !compareFiles : !selectedCommit || !files);
 
   useEffect(() => {
     if (selectedSha && !commits.some((commit) => commit.sha === selectedSha)) {
       setSelectedSha(null);
       setFiles(null);
+      setFilesError(null);
     }
-  }, [commits, selectedSha]);
+    if (
+      (compareA && !commits.some((commit) => commit.sha === compareA)) ||
+      (compareB && !commits.some((commit) => commit.sha === compareB))
+    ) {
+      setCompareA(null);
+      setCompareB(null);
+      setCompareFiles(null);
+      setCompareError(null);
+    }
+  }, [commits, selectedSha, compareA, compareB]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const isEditing =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+
+      if (event.key === 'Escape') {
+        if (contextMenu) return;
+        if (showFilters) {
+          setShowFilters(false);
+        } else if (selectedSha || compareA || compareB) {
+          setSelectedSha(null);
+          setCompareA(null);
+          setCompareB(null);
+          setFiles(null);
+          setCompareFiles(null);
+          setFilesError(null);
+          setCompareError(null);
+        }
+        return;
+      }
+
+      if (isEditing) return;
+
+      if (event.key === '/') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (event.key === '0') {
+        setFocusToken((token) => token + 1);
+      } else if (event.key === 'l' || event.key === 'L') {
+        setLayoutMode((mode) => (mode === 'branch' ? 'author' : 'branch'));
+      } else if (event.key === 'm' || event.key === 'M') {
+        setShowMinimap((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [contextMenu, showFilters, selectedSha, compareA, compareB]);
 
   const post = useCallback((message: WebviewToHost) => {
     vscode.current?.postMessage(message);
@@ -364,6 +425,8 @@ export function App() {
       setCompareB(null);
       setFiles(null);
       setCompareFiles(null);
+      setFilesError(null);
+      setCompareError(null);
       post({ type: 'loadCommitFiles', sha });
     },
     [compareA, compareB, post],
@@ -401,17 +464,23 @@ export function App() {
       setContextMenu(null);
       switch (action) {
         case 'copySha':
-          void navigator.clipboard.writeText(commit.sha);
-          showToast('SHA copied to clipboard');
+          navigator.clipboard
+            .writeText(commit.sha)
+            .then(() => showToast('SHA copied'))
+            .catch(() => showToast('Could not copy SHA', 'error'));
           break;
         case 'copyMessage':
-          void navigator.clipboard.writeText(commit.message);
-          showToast('Commit message copied to clipboard');
+          navigator.clipboard
+            .writeText(commit.message)
+            .then(() => showToast('Commit message copied'))
+            .catch(() => showToast('Could not copy message', 'error'));
           break;
         case 'compareHead':
           if (!headSha) break;
           setSelectedSha(null);
           setFiles(null);
+          setFilesError(null);
+          setCompareError(null);
           compareRef.current = { a: commit.sha, b: headSha };
           setCompareA(commit.sha);
           setCompareB(headSha);
@@ -421,11 +490,10 @@ export function App() {
         case 'checkout':
           post({ type: 'checkout', ref: targetRef });
           break;
-        case 'createBranch': {
+        case 'createBranch':
           // Prompt on the extension host via showInputBox (window.prompt is unsupported in VS Code webviews).
           post({ type: 'createBranch', startSha: commit.sha });
           break;
-        }
         case 'merge':
           post({ type: 'merge', branch: targetRef });
           break;
@@ -503,6 +571,7 @@ export function App() {
     <div className="app">
       <Toolbar
         search={search}
+        searchInputRef={searchInputRef}
         onSearchChange={setSearch}
         authors={authors}
         authorFilter={authorFilter}
@@ -525,50 +594,57 @@ export function App() {
         lastUpdate={lastUpdate}
         showFilters={showFilters}
         onToggleFilters={() => setShowFilters((value) => !value)}
+        onCloseFilters={() => setShowFilters(false)}
         layoutMode={layoutMode}
         onLayoutModeChange={setLayoutMode}
         labelMode={labelMode}
         onLabelModeChange={setLabelMode}
         showTags={showTags}
         onToggleTags={() => setShowTags((value) => !value)}
+        showAuthors={showAuthors}
+        onToggleAuthors={() => setShowAuthors((value) => !value)}
+        showMinimap={showMinimap}
+        onToggleMinimap={() => setShowMinimap((value) => !value)}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
       />
 
       <div className="main">
-        <aside className="owners" aria-label="Developers">
-          <div className="owners-header">
-            <span>Owners</span>
-            <span>{layout.lanes.length}</span>
-          </div>
-          <div className="owners-list">
-            {layout.lanes.map((lane) => {
-              const avatarColor = theme === 'dark' ? lane.color : lane.colorLight;
-              return (
-                <button
-                  key={lane.key}
-                  type="button"
-                  className={`owner-item ${authorFilter.has(lane.key) ? 'active' : ''}`}
-                  onClick={() => toggleAuthor(lane.key)}
-                  onMouseEnter={() => setHighlightedAuthor(lane.key)}
-                  onMouseLeave={() => setHighlightedAuthor(null)}
-                  title={`Filter by ${lane.name} (hover to highlight)`}
-                >
-                  <span className="owner-avatar" style={{ borderColor: avatarColor, color: avatarColor }}>
-                    {initials(lane.name)}
-                  </span>
-                  <span className="owner-name">{lane.name}</span>
-                  <span className="owner-count">{lane.commitCount}</span>
-                </button>
-              );
-            })}
-            {layout.lanes.length === 0 && <div className="owners-empty muted">No authors yet</div>}
-          </div>
-        </aside>
+        {showAuthors && (
+          <aside className="owners" aria-label="Authors">
+            <div className="owners-header">
+              <span>Authors</span>
+              <span className="owners-header-count">{layout.lanes.length}</span>
+            </div>
+            <div className="owners-list">
+              {layout.lanes.map((lane) => {
+                const avatarColor = theme === 'dark' ? lane.color : lane.colorLight;
+                return (
+                  <button
+                    key={lane.key}
+                    type="button"
+                    className={`owner-item ${authorFilter.has(lane.key) ? 'active' : ''}`}
+                    onClick={() => toggleAuthor(lane.key)}
+                    onMouseEnter={() => setHighlightedAuthor(lane.key)}
+                    onMouseLeave={() => setHighlightedAuthor(null)}
+                    title={`Filter by ${lane.name}`}
+                  >
+                    <span className="owner-avatar" style={{ borderColor: avatarColor, color: avatarColor }}>
+                      {initials(lane.name)}
+                    </span>
+                    <span className="owner-name">{lane.name}</span>
+                    <span className="owner-count">{lane.commitCount}</span>
+                  </button>
+                );
+              })}
+              {layout.lanes.length === 0 && <div className="owners-empty muted">No authors</div>}
+            </div>
+          </aside>
+        )}
 
         <div className="canvas-column">
           {dateTicks.length > 0 && (
-            <div className="date-axis" aria-label="Commit date range" style={{ position: 'relative' }}>
+            <div className="date-axis" aria-label="Commit timeline">
               {dateTicks.map((tick) => (
                 <span
                   key={tick.sha}
@@ -595,24 +671,26 @@ export function App() {
             onContextMenu={openContextMenu}
             hasMore={hasMore}
             loadingMore={loadingMore}
-            loadedCommits={loadedCommits}
-            totalCommits={totalCommits}
             onLoadMore={handleLoadMore}
+            onResetFilters={resetFilters}
+            hasActiveFilters={Boolean(search.trim() || authorFilter.size || branchFilter.size || dateFrom || dateTo)}
             onSizeChange={setCanvasSize}
             focusToken={focusToken}
             fitToken={fitToken}
             fullscreen={fullscreen}
             loadMoreStep={config?.loadMoreStep ?? 250}
           />
-          <Minimap
-            layout={layout}
-            viewport={viewport}
-            viewSize={canvasSize}
-            dark={theme === 'dark'}
-            loadedCommits={loadedCommits}
-            totalCommits={totalCommits}
-            onViewportChange={updateViewport}
-          />
+          {showMinimap && (
+            <Minimap
+              layout={layout}
+              viewport={viewport}
+              viewSize={canvasSize}
+              dark={theme === 'dark'}
+              loadedCommits={loadedCommits}
+              totalCommits={totalCommits}
+              onViewportChange={updateViewport}
+            />
+          )}
         </div>
       </div>
 
@@ -622,26 +700,22 @@ export function App() {
           compare={drawerCompare}
           files={drawerFiles}
           loading={drawerLoading}
+          error={drawerError}
           onClose={() => {
             setSelectedSha(null);
             setCompareA(null);
             setCompareB(null);
             setFiles(null);
             setCompareFiles(null);
+            setFilesError(null);
+            setCompareError(null);
           }}
-          onSelectSha={(sha) => {
-            setSelectedSha(sha);
-            setCompareA(null);
-            setCompareB(null);
-            setFiles(null);
-            setCompareFiles(null);
-            post({ type: 'loadCommitFiles', sha });
-          }}
+          onSelectSha={(sha) => selectCommit(sha, false)}
           onOpenDiff={openDiff}
         />
       ) : null}
 
-      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} />
+      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} dark={theme === 'dark'} />
 
       {contextMenu && currentCommit ? (
         <ContextMenu

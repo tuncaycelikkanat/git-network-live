@@ -60,13 +60,18 @@ describe('NetworkCanvas interactions', () => {
     fireEvent.pointerDown(viewport, { clientX: 10, clientY: 20, pointerId: 1 });
     fireEvent.pointerMove(viewport, { clientX: 40, clientY: 50, pointerId: 1 });
     fireEvent.pointerMove(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
-    expect(onViewportChange).toHaveBeenLastCalledWith({ x: 50, y: 50, k: 1 });
+    // Small graphs that fit in the viewport stay centered instead of drifting into empty space.
+    expect(onViewportChange).toHaveBeenLastCalledWith({
+      x: (900 - graph.width) / 2,
+      y: (600 - graph.height) / 2,
+      k: 1,
+    });
 
-    // Dragging infinitely far is clamped within the graph bounds.
+    // Dragging infinitely far is strictly clamped within the graph bounds.
     fireEvent.pointerMove(viewport, { clientX: 99999, clientY: -99999, pointerId: 1 });
     const clamped = onViewportChange.mock.calls.at(-1)![0];
-    expect(clamped.x).toBeLessThan(1000);
-    expect(clamped.y).toBeGreaterThan(-1000);
+    expect(clamped.x).toBe((900 - graph.width) / 2);
+    expect(clamped.y).toBe((600 - graph.height) / 2);
 
     fireEvent.pointerUp(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
     fireEvent.pointerMove(viewport, { clientX: 100, clientY: 100, pointerId: 1 });
@@ -91,10 +96,11 @@ describe('NetworkCanvas interactions', () => {
     const factor = Math.exp(200 * 0.0015);
     const k = 2 * factor;
     const worldX = (300 - 100) / 2;
-    const worldY = (400 - 200) / 2;
+    const expectedX = 300 - worldX * k;
+    const expectedY = (600 - graph.height * k) / 2;
     expect(onViewportChange).toHaveBeenLastCalledWith({
-      x: 300 - worldX * k,
-      y: 400 - worldY * k,
+      x: expectedX,
+      y: expectedY,
       k,
     });
   });
@@ -159,7 +165,7 @@ describe('NetworkCanvas interactions', () => {
     await waitFor(() => expect(onViewportChange).toHaveBeenLastCalledWith(expect.objectContaining({ k: 1 })));
     const last = onViewportChange.mock.calls.at(-1)![0];
     expect(last.x).toBe((900 - graph.width) / 2);
-    expect(last.y).toBe(300 - graph.nodes.get('2222222222222222222222222222222222222222')!.y);
+    expect(last.y).toBe((600 - graph.height) / 2);
   });
 
   it('reports hover and clears it when the pointer leaves a node', () => {

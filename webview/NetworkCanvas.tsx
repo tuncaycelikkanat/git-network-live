@@ -4,7 +4,9 @@ import type { JSX } from 'preact';
 import type { GraphLayout, LayoutNode } from '../src/graphLayout';
 import type { Viewport } from '../src/types';
 import type { LabelMode } from './components/Toolbar';
-import { clamp, initials } from './utils';
+import { MinusIcon, PlusIcon } from './components/Icons';
+import { estimateBadgeLength, getGraphPalette, GRAPH_FONT_FAMILY } from './theme';
+import { clamp, clampViewportToBounds, initials } from './utils';
 
 interface NetworkCanvasProps {
   layout: GraphLayout;
@@ -22,9 +24,9 @@ interface NetworkCanvasProps {
   onContextMenu: (sha: string, x: number, y: number) => void;
   hasMore: boolean;
   loadingMore: boolean;
-  loadedCommits: number;
-  totalCommits: number;
   onLoadMore: () => void;
+  onResetFilters?: () => void;
+  hasActiveFilters?: boolean;
   onSizeChange: (size: { width: number; height: number }) => void;
   focusToken: number;
   fitToken: number;
@@ -48,9 +50,9 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   onContextMenu,
   hasMore,
   loadingMore,
-  loadedCommits: _loadedCommits,
-  totalCommits: _totalCommits,
   onLoadMore,
+  onResetFilters,
+  hasActiveFilters = false,
   onSizeChange,
   focusToken,
   fitToken = 0,
@@ -63,18 +65,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const [dragging, setDragging] = useState(false);
   const [hoveredSha, setHoveredSha] = useState<string | null>(null);
 
-  const bg = dark ? '#0d1117' : '#ffffff';
-  const railGuide = dark ? 'rgba(240, 246, 252, 0.035)' : 'rgba(31, 35, 40, 0.035)';
-  const bandEven = dark ? 'rgba(22, 27, 34, 0.22)' : 'rgba(246, 248, 250, 0.65)';
-  const badgeBg = dark ? '#30363d' : '#eaeef2';
-  const badgeStroke = dark ? '#484f58' : '#d0d7de';
-  const badgeFg = dark ? '#e6edf3' : '#24292f';
-  const tagBg = dark ? '#2d2412' : '#fff8c5';
-  const tagStroke = dark ? '#d29922' : '#9a6700';
-  const tagFg = dark ? '#e3b341' : '#7a5200';
-  const nodeFg = dark ? '#f0f6fc' : '#1f2328';
-  const selectedRing = dark ? '#ffffff' : '#0969da';
-  const compareRing = dark ? '#58a6ff' : '#8250df';
+  const palette = getGraphPalette(dark);
   const didInitialFitRef = useRef(false);
   const lastLayoutKeyRef = useRef('');
   const lastFullscreenRef = useRef(fullscreen);
@@ -113,16 +104,14 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
   useEffect(() => {
     if (fitToken === 0) return;
-    const nodes = Array.from(layout.nodes.values());
-    if (nodes.length === 0) return;
+    if (layout.nodes.size === 0) return;
     didInitialFitRef.current = true;
     applyFit();
   }, [fitToken]);
 
   useEffect(() => {
     if (size.width === 0 || size.height === 0) return;
-    const nodes = Array.from(layout.nodes.values());
-    if (nodes.length === 0) return;
+    if (layout.nodes.size === 0) return;
     const layoutKey = `${layout.mode}:${layout.nodes.size}`;
     const modeChanged = lastLayoutKeyRef.current !== '' && lastLayoutKeyRef.current !== layoutKey;
     const fullscreenChanged = lastFullscreenRef.current !== fullscreen;
@@ -137,6 +126,12 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     return undefined;
   }, [fullscreen, layout, size, applyFit]);
 
+  const clampViewport = useCallback(
+    (next: Viewport): Viewport =>
+      clampViewportToBounds(next, { width: layout.width, height: layout.height }, size, 48),
+    [layout.width, layout.height, size],
+  );
+
   useEffect(() => {
     if (focusToken === 0 || focusToken === lastFocusTokenRef.current) return;
     lastFocusTokenRef.current = focusToken;
@@ -144,9 +139,9 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     if (nodes.length === 0) return;
     const latest = nodes.reduce((best, node) => (node.date >= best.date ? node : best));
     const k = 1;
-    const x = layout.width < size.width ? (size.width - layout.width) / 2 : size.width - 140 - latest.x;
+    const x = size.width - 140 - latest.x;
     const y = size.height / 2 - latest.y;
-    onViewportChange({ x, y, k });
+    onViewportChange(clampViewport({ x, y, k }));
   }, [focusToken]);
 
   const visible = useMemo(
@@ -190,26 +185,6 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   }, [layout, dark]);
 
   const showInitials = viewport.k >= 0.72;
-
-  const clampViewport = useCallback(
-    (next: Viewport): Viewport => {
-      const k = clamp(next.k, 0.2, 4);
-      const graphW = (layout.width || 1) * k;
-      const graphH = (layout.height || 1) * k;
-      const keepX = Math.min(size.width * 0.35, 220);
-      const keepY = Math.min(size.height * 0.35, 180);
-      const minX = keepX - graphW;
-      const maxX = size.width - keepX;
-      const minY = keepY - graphH;
-      const maxY = size.height - keepY;
-      return {
-        x: clamp(next.x, Math.min(minX, maxX), Math.max(minX, maxX)),
-        y: clamp(next.y, Math.min(minY, maxY), Math.max(minY, maxY)),
-        k,
-      };
-    },
-    [layout.width, layout.height, size.width, size.height],
-  );
 
   const handlePointerDown = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
     const target = event.target as Element;
@@ -257,7 +232,6 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const rect = element.getBoundingClientRect();
     const px = event.clientX - rect.left;
     const py = event.clientY - rect.top;
-    // Wheel always zooms around the cursor (Ctrl not required); drag-to-pan navigates.
     const factor = Math.exp(-event.deltaY * 0.0015);
     const k = clamp(viewport.k * factor, 0.2, 4);
     const worldX = (px - viewport.x) / viewport.k;
@@ -274,6 +248,9 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     onViewportChange(clampViewport({ x: cx - worldX * k, y: cy - worldY * k, k }));
   };
 
+  const guideX1 = visible.x - 100;
+  const guideX2 = visible.x + visible.width + 100;
+
   return (
     <div className="canvas-scroll">
       <div
@@ -287,11 +264,11 @@ export const NetworkCanvas = memo(function NetworkCanvas({
         style={{ cursor: dragging ? 'grabbing' : 'grab' }}
       >
         <svg
-          key={`${layout.mode}:${layout.width}:${layout.height}:${layout.nodes.size}:${dark ? 'd' : 'l'}`}
           width={size.width}
           height={size.height}
           viewBox={`${visible.x} ${visible.y} ${visible.width} ${visible.height}`}
           className="network-svg"
+          font-family={GRAPH_FONT_FAMILY}
           role="img"
           aria-label="Git commit network graph"
         >
@@ -303,16 +280,16 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                 viewBox="0 0 8 8"
                 refX="7"
                 refY="4"
-                markerWidth="5.5"
-                markerHeight="5.5"
+                markerWidth="8"
+                markerHeight="8"
+                markerUnits="userSpaceOnUse"
                 orient="auto"
               >
-                <path d="M 0 0.8 L 7.2 4 L 0 7.2 z" fill={color} />
+                <path d="M 0 1 L 7 4 L 0 7 z" fill={color} />
               </marker>
             ))}
           </defs>
 
-          {/* Subtle horizontal bands / rail guides */}
           {layout.mode === 'author'
             ? layout.lanes.map((lane) => {
                 const yStart = lane.yStart ?? lane.index * layout.laneHeight;
@@ -320,14 +297,14 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                 return (
                   <g key={`band-${lane.key}`}>
                     {lane.index % 2 === 1 && (
-                      <rect x={-400} y={yStart} width={layout.width + 800} height={bandH} fill={bandEven} />
+                      <rect x={guideX1} y={yStart} width={guideX2 - guideX1} height={bandH} fill={palette.bandEven} />
                     )}
                     <line
-                      x1={-400}
+                      x1={guideX1}
                       y1={yStart + bandH}
-                      x2={layout.width + 400}
+                      x2={guideX2}
                       y2={yStart + bandH}
-                      stroke={railGuide}
+                      stroke={palette.railGuide}
                       stroke-width="1"
                     />
                   </g>
@@ -336,17 +313,16 @@ export const NetworkCanvas = memo(function NetworkCanvas({
             : layout.rails.map((rail) => (
                 <line
                   key={`rail-${rail.index}`}
-                  x1={-400}
+                  x1={guideX1}
                   y1={rail.y}
-                  x2={layout.width + 400}
+                  x2={guideX2}
                   y2={rail.y}
-                  stroke={railGuide}
+                  stroke={palette.railGuide}
                   stroke-width="1"
                   stroke-dasharray="2 6"
                 />
               ))}
 
-          {/* Orthogonal branch edges (left -> right, parent -> child) */}
           {visibleEdges.map((edge) => {
             const color = dark ? edge.color : edge.colorLight;
             const index = markerIds.get(color) ?? 0;
@@ -365,14 +341,13 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                 stroke-width={edge.kind === 'straight' ? 2 : 1.75}
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                opacity={edgeDimmed ? 0.14 : 0.9}
+                opacity={edgeDimmed ? 0.14 : 0.88}
                 marker-end={`url(#arrow-${index})`}
                 style={{ transition: 'opacity 140ms ease' }}
               />
             );
           })}
 
-          {/* Commit nodes + vertical hanging GitHub-style ref badges */}
           {visibleNodes.map((node) => {
             const isSelected = selectedSha === node.sha;
             const isCompare = node.sha === compareA || node.sha === compareB;
@@ -380,8 +355,9 @@ export const NetworkCanvas = memo(function NetworkCanvas({
             const isHighlighted = highlightedAuthor !== null && node.laneKey === highlightedAuthor;
             const authorColor = dark ? node.color : node.colorLight;
             const railColor = dark ? node.railColor : node.railColorLight;
-            const ring = isSelected ? selectedRing : isCompare ? compareRing : null;
-            const nodeRadius = showInitials || isSelected || isCompare || isHighlighted ? 10 : 5.5;
+            const ring = isSelected ? palette.selectedRing : isCompare ? palette.compareRing : null;
+            const useLargeNode = showInitials || isSelected || isCompare || isHighlighted;
+            const nodeRadius = useLargeNode ? 10 : 5.5;
 
             return (
               <g
@@ -410,41 +386,47 @@ export const NetworkCanvas = memo(function NetworkCanvas({
               >
                 {ring && (
                   <circle
-                    r={nodeRadius + 6}
+                    r={nodeRadius + 3.5}
                     fill="none"
                     stroke={ring}
-                    stroke-width="2"
-                    stroke-dasharray={isCompare && !isSelected ? '4 2.5' : undefined}
+                    stroke-width="1.5"
+                    stroke-dasharray={isCompare && !isSelected ? '3 2' : undefined}
                   />
                 )}
-                {node.isMerge && (
-                  <circle r={nodeRadius + 3.2} fill="none" stroke={authorColor} stroke-width="1.35" opacity="0.85" />
-                )}
 
-                {showInitials || isSelected || isCompare || isHighlighted ? (
+                {useLargeNode ? (
                   <>
-                    <circle r={nodeRadius} fill={bg} stroke={authorColor} stroke-width={node.isMerge ? 2.4 : 2} />
+                    <circle
+                      r={nodeRadius}
+                      fill={palette.bg}
+                      stroke={authorColor}
+                      stroke-width={node.isMerge ? 2.5 : 1.75}
+                    />
+                    {node.isMerge && (
+                      <circle r={nodeRadius - 2.6} fill="none" stroke={authorColor} stroke-width="0.9" opacity="0.55" />
+                    )}
                     <text
                       x="0"
-                      y="0.5"
+                      y="0"
                       text-anchor="middle"
                       dominant-baseline="central"
-                      font-size="8.5"
-                      font-weight="700"
-                      fill={nodeFg}
+                      font-size="8"
+                      font-weight="600"
+                      fill={palette.fgStrong}
                       pointer-events="none"
                     >
                       {initials(node.authorName)}
                     </text>
                   </>
                 ) : (
-                  <circle r={nodeRadius} fill={authorColor} stroke={bg} stroke-width="1.5" />
+                  <circle
+                    r={nodeRadius}
+                    fill={node.isMerge ? palette.bg : authorColor}
+                    stroke={node.isMerge ? authorColor : palette.bg}
+                    stroke-width={node.isMerge ? 2 : 1.5}
+                  />
                 )}
 
-                {/* Smart ref badges:
-                    - 'on': top rail hangs UPWARD (never crosses develop!), lower rails hang DOWNWARD
-                    - 'hover': tiny pip indicator + crisp horizontal labels on hover
-                    - 'off': hidden */}
                 {(() => {
                   const displayRefs = showTags ? node.refs : node.refs.filter((ref) => node.refKinds?.[ref] !== 'tag');
                   if (displayRefs.length === 0 || labelMode === 'off') return null;
@@ -459,35 +441,42 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                       <g>
                         {hasTag ? (
                           <path
-                            d={`M 0 ${pipY - 3.5} L 3.5 ${pipY} L 0 ${pipY + 3.5} L -3.5 ${pipY} Z`}
-                            fill={tagStroke}
+                            d={`M 0 ${pipY - 3} L 3 ${pipY} L 0 ${pipY + 3} L -3 ${pipY} Z`}
+                            fill={palette.tagStroke}
                           />
                         ) : (
-                          <circle cx="0" cy={pipY} r="3" fill={railColor} />
+                          <circle cx="0" cy={pipY} r="2.75" fill={railColor} />
                         )}
                         {isHovered &&
                           displayRefs.slice(0, 3).map((ref, index) => {
                             const isTag = node.refKinds?.[ref] === 'tag';
-                            const label = isTag ? `◆ ${ref}` : ref;
-                            const w = Math.max(40, label.length * 6.1 + 16);
+                            const { display, pillLength } = estimateBadgeLength(ref);
                             const yPos =
-                              (hangUp ? -(nodeRadius + 28) : nodeRadius + 14) + index * 21 * (hangUp ? -1 : 1);
-                            const fill = isTag ? tagBg : badgeBg;
-                            const stroke = isTag ? tagStroke : badgeStroke;
-                            const fg = isTag ? tagFg : badgeFg;
+                              (hangUp ? -(nodeRadius + 24) : nodeRadius + 16) + index * 20 * (hangUp ? -1 : 1);
+                            const fill = isTag ? palette.tagBg : palette.badgeBg;
+                            const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
+                            const fg = isTag ? palette.tagFg : palette.badgeFg;
                             return (
                               <g key={`hv-${ref}-${index}`} transform={`translate(0, ${yPos})`} pointer-events="none">
-                                <rect x={-w / 2} y="-9" width={w} height="18" rx="5" fill={fill} stroke={stroke} />
+                                <rect
+                                  x={-pillLength / 2}
+                                  y="-9"
+                                  width={pillLength}
+                                  height="18"
+                                  rx="4"
+                                  fill={fill}
+                                  stroke={stroke}
+                                />
                                 <text
                                   x="0"
-                                  y="0.5"
+                                  y="0"
                                   text-anchor="middle"
                                   dominant-baseline="central"
                                   font-size="9.5"
-                                  font-weight="600"
+                                  font-weight="500"
                                   fill={fg}
                                 >
-                                  {label}
+                                  {display}
                                 </text>
                               </g>
                             );
@@ -500,39 +489,28 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                     <>
                       {displayRefs.slice(0, 2).map((ref, index) => {
                         const isTag = node.refKinds?.[ref] === 'tag';
-                        const display = isTag ? `◆ ${ref}` : ref;
-                        const label = display.length > 28 ? `${display.slice(0, 27)}…` : display;
-                        const badgeLen = Math.max(40, label.length * 5.8 + 14);
-                        // Spread multi-badges wider so merge arrows pass cleanly between them.
-                        const offsetX = displayRefs.length > 1 ? (index === 0 ? -15 : 15) : 0;
-                        const fill = isTag ? tagBg : badgeBg;
-                        const stroke = isTag ? tagStroke : badgeStroke;
-                        const pointerStroke = isTag ? tagStroke : railColor;
-                        const fg = isTag ? tagFg : badgeFg;
+                        const { display, pillLength } = estimateBadgeLength(ref);
+                        const offsetX = displayRefs.length > 1 ? (index === 0 ? -11 : 11) : 0;
+                        const fill = isTag ? palette.tagBg : palette.badgeBg;
+                        const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
+                        const fg = isTag ? palette.tagFg : palette.badgeFg;
 
                         if (hangUp) {
                           const anchorY = -(nodeRadius + 6);
-                          const midY = -(3.5 + badgeLen / 2);
+                          const midY = -(pillLength / 2);
                           return (
                             <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${anchorY})`}>
                               <title>{isTag ? `Tag: ${ref}` : ref}</title>
-                              {/* Downward pointer triangle toward the top of the node */}
-                              <path
-                                d="M -3.5 -4 L 0 0 L 3.5 -4 Z"
-                                fill={fill}
-                                stroke={pointerStroke}
-                                stroke-width="0.9"
-                                stroke-opacity="0.9"
-                              />
+                              <line x1="0" y1="6" x2="0" y2="0" stroke={isTag ? stroke : railColor} stroke-width="1" />
                               <rect
-                                x="-8.5"
-                                y={-(3.5 + badgeLen)}
-                                width="17"
-                                height={badgeLen}
+                                x="-8"
+                                y={-pillLength}
+                                width="16"
+                                height={pillLength}
                                 rx="4"
                                 fill={fill}
                                 stroke={stroke}
-                                stroke-width="0.95"
+                                stroke-width="1"
                               />
                               <text
                                 x="0"
@@ -540,12 +518,12 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                                 text-anchor="middle"
                                 dominant-baseline="central"
                                 font-size="9"
-                                font-weight="600"
+                                font-weight="500"
                                 fill={fg}
                                 transform={`rotate(90, 0, ${midY})`}
                                 pointer-events="none"
                               >
-                                {label}
+                                {display}
                               </text>
                             </g>
                           );
@@ -555,51 +533,67 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                         return (
                           <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${topY})`}>
                             <title>{isTag ? `Tag: ${ref}` : ref}</title>
-                            {/* Upward pointer triangle toward the bottom of the node */}
-                            <path
-                              d="M -3.5 4 L 0 0 L 3.5 4 Z"
-                              fill={fill}
-                              stroke={pointerStroke}
-                              stroke-width="0.9"
-                              stroke-opacity="0.9"
-                            />
+                            <line x1="0" y1="-6" x2="0" y2="0" stroke={isTag ? stroke : railColor} stroke-width="1" />
                             <rect
-                              x="-8.5"
-                              y="3.5"
-                              width="17"
-                              height={badgeLen}
+                              x="-8"
+                              y="0"
+                              width="16"
+                              height={pillLength}
                               rx="4"
                               fill={fill}
                               stroke={stroke}
-                              stroke-width="0.95"
+                              stroke-width="1"
                             />
                             <text
                               x="0"
-                              y={3.5 + badgeLen / 2}
+                              y={pillLength / 2}
                               text-anchor="middle"
                               dominant-baseline="central"
                               font-size="9"
-                              font-weight="600"
+                              font-weight="500"
                               fill={fg}
-                              transform={`rotate(90, 0, ${3.5 + badgeLen / 2})`}
+                              transform={`rotate(90, 0, ${pillLength / 2})`}
                               pointer-events="none"
                             >
-                              {label}
+                              {display}
                             </text>
                           </g>
                         );
                       })}
                       {displayRefs.length > 2 && (
-                        <g transform={`translate(28, ${hangUp ? -(nodeRadius + 22) : nodeRadius + 9})`}>
+                        <g
+                          transform={`translate(0, ${
+                            hangUp
+                              ? -(
+                                  nodeRadius +
+                                  6 +
+                                  Math.max(...displayRefs.slice(0, 2).map((r) => estimateBadgeLength(r).pillLength)) +
+                                  12
+                                )
+                              : nodeRadius +
+                                6 +
+                                Math.max(...displayRefs.slice(0, 2).map((r) => estimateBadgeLength(r).pillLength)) +
+                                4
+                          })`}
+                        >
                           <title>{displayRefs.slice(2).join(', ')}</title>
-                          <rect x="-11" y="0" width="22" height="14" rx="7" fill={badgeBg} stroke={badgeStroke} />
+                          <rect
+                            x="-10"
+                            y="0"
+                            width="20"
+                            height="14"
+                            rx="4"
+                            fill={palette.badgeBg}
+                            stroke={palette.badgeStroke}
+                          />
                           <text
                             x="0"
-                            y="7.5"
+                            y="7"
                             text-anchor="middle"
                             dominant-baseline="central"
                             font-size="8.5"
-                            fill={badgeFg}
+                            font-weight="500"
+                            fill={palette.badgeFg}
                             pointer-events="none"
                           >
                             +{displayRefs.length - 2}
@@ -620,28 +614,35 @@ export const NetworkCanvas = memo(function NetworkCanvas({
           aria-label="Graph zoom"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <button type="button" onClick={() => zoomAt(1 / 1.25)} aria-label="Zoom out">
-            −
+          <button type="button" onClick={() => zoomAt(1 / 1.25)} aria-label="Zoom out" title="Zoom out">
+            <MinusIcon />
           </button>
           <span className="canvas-tools-value">{Math.round(viewport.k * 100)}%</span>
-          <button type="button" onClick={() => zoomAt(1.25)} aria-label="Zoom in">
-            +
+          <button type="button" onClick={() => zoomAt(1.25)} aria-label="Zoom in" title="Zoom in">
+            <PlusIcon />
           </button>
-          <button type="button" onClick={applyFit}>
+          <button type="button" onClick={applyFit} title="Fit graph to view">
             Fit
           </button>
         </div>
 
         {layout.nodes.size === 0 && (
           <div className="canvas-empty">
-            <strong>No commits to display</strong>
-            <span>Adjust the search or filters.</span>
+            <strong>{hasActiveFilters ? 'No matching commits' : 'No commits to display'}</strong>
+            <span>
+              {hasActiveFilters ? 'Try clearing your search or filters.' : 'This repository has no commits yet.'}
+            </span>
+            {hasActiveFilters && onResetFilters && (
+              <button type="button" className="btn outline" onClick={onResetFilters}>
+                Reset filters
+              </button>
+            )}
           </div>
         )}
 
         {hasMore && (
           <div className="canvas-footer" onPointerDown={(event) => event.stopPropagation()}>
-            <button className="btn" onClick={onLoadMore} disabled={loadingMore}>
+            <button type="button" className="btn load-more-btn" onClick={onLoadMore} disabled={loadingMore}>
               {loadingMore ? 'Loading…' : `Load more (+${loadMoreStep})`}
             </button>
           </div>

@@ -24,24 +24,47 @@ export function formatDate(timestamp: number): string {
 
 export function relativeDate(timestamp: number): string {
   const diff = Date.now() - timestamp;
+  const future = diff < 0;
   const abs = Math.abs(diff);
-  const sign = diff < 0 ? 'scheduled ' : '';
   const seconds = Math.floor(abs / 1000);
-  if (seconds < 60) return `${sign}just now`;
+  if (seconds < 60) return 'just now';
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${sign}${minutes} m ago`;
+  if (minutes < 60) return future ? `in ${minutes}m` : `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${sign}${hours} h ago`;
+  if (hours < 24) return future ? `in ${hours}h` : `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${sign}${days} d ago`;
+  if (days < 30) return future ? `in ${days}d` : `${days}d ago`;
   const months = Math.floor(days / 30);
-  if (months < 12) return `${sign}${months} mo ago`;
+  if (months < 12) return future ? `in ${months}mo` : `${months}mo ago`;
   const years = Math.floor(days / 365);
-  return `${sign}${years} y ago`;
+  return future ? `in ${years}y` : `${years}y ago`;
 }
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+export function clampViewportToBounds(
+  viewport: { x: number; y: number; k: number },
+  layoutSize: { width: number; height: number },
+  viewSize: { width: number; height: number },
+  pad = 48,
+): { x: number; y: number; k: number } {
+  const k = clamp(viewport.k, 0.2, 4);
+  const graphW = Math.max(1, layoutSize.width) * k;
+  const graphH = Math.max(1, layoutSize.height) * k;
+
+  const x =
+    graphW + pad * 2 <= viewSize.width
+      ? (viewSize.width - graphW) / 2
+      : clamp(viewport.x, viewSize.width - graphW - pad, pad);
+
+  const y =
+    graphH + pad * 2 <= viewSize.height
+      ? (viewSize.height - graphH) / 2
+      : clamp(viewport.y, viewSize.height - graphH - pad, pad);
+
+  return { x, y, k };
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {
@@ -51,20 +74,9 @@ export async function blobToBase64(blob: Blob): Promise<string> {
       const result = String(reader.result ?? '');
       resolve(result.includes(',') ? result.slice(result.indexOf(',') + 1) : result);
     };
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read export data.'));
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read export data'));
     reader.readAsDataURL(blob);
   });
-}
-
-export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function statusLabel(status: string): string {

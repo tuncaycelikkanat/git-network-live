@@ -85,20 +85,14 @@ describe('Minimap', () => {
     const svg = container.querySelector('svg')!;
     vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 200, height: 100 } as DOMRect);
 
-    fireEvent.click(svg, { clientX: 150, clientY: 50 });
+    fireEvent.pointerDown(svg, { clientX: 150, clientY: 50, pointerId: 1 });
+    fireEvent.pointerUp(svg, { clientX: 150, clientY: 50, pointerId: 1 });
 
-    const padX = 32;
-    const padY = 20;
-    const vbW = Math.max(graph.width, 320) + padX * 2;
+    const padY = 18;
     const vbH = Math.max(graph.height, 120) + padY * 2;
-    const scale = Math.min(200 / vbW, 100 / vbH);
-    const renderedW = vbW * scale;
-    const offsetX = (200 - renderedW) / 2;
-    const fx = Math.max(0, Math.min(1, (150 - offsetX) / renderedW));
-    const pointX = -padX + fx * vbW;
     const pointY = -padY + 0.5 * vbH;
     expect(onViewportChange).toHaveBeenCalledWith({
-      x: 800 / 2 - pointX * 2,
+      x: (800 - Math.max(1, graph.width) * 2) / 2,
       y: 600 / 2 - pointY * 2,
       k: 2,
     });
@@ -172,7 +166,7 @@ describe('Minimap', () => {
     expect(onViewportChange).not.toHaveBeenCalled();
 
     rect.mockReturnValue({ left: 0, top: 0, width: 200, height: 100 } as DOMRect);
-    fireEvent.click(svg, { clientX: 100, clientY: 50 });
+    fireEvent.pointerDown(svg, { clientX: 100, clientY: 50, pointerId: 1 });
     expect(onViewportChange).toHaveBeenCalledTimes(1);
   });
 
@@ -250,12 +244,12 @@ describe('Toolbar', () => {
     const { onSearchChange, onToggleFilters, container, rerender, props } = renderToolbar();
 
     const input = container.querySelector('.search-input') as HTMLInputElement;
-    expect(input.placeholder).toContain('Search SHA');
+    expect(input.placeholder).toContain('Search commits');
     fireEvent.input(input, { target: { value: 'kerem' } });
     expect(onSearchChange).toHaveBeenCalledWith('kerem');
 
     expect(container.querySelector('.filter-panel')).toBeNull();
-    fireEvent.click(container.querySelector('.chip-button')!);
+    fireEvent.click(container.querySelector('button[aria-label="Filters"]')!);
     expect(onToggleFilters).toHaveBeenCalledTimes(1);
 
     rerender(<Toolbar {...props} showFilters />);
@@ -293,16 +287,23 @@ describe('Toolbar', () => {
       lastUpdate: null,
     });
 
-    expect(container.querySelector('.live-label')?.textContent).toBe('PAUSED');
-    expect(container.querySelector('.live-row')?.textContent).toContain('starting…');
+    expect(container.querySelector('.status-indicator')?.getAttribute('title')).toContain('Paused');
 
-    fireEvent.click(container.querySelectorAll('.btn')[0]);
+    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Fetch'))!);
     expect(onFetch).toHaveBeenCalledTimes(1);
-    fireEvent.click(container.querySelectorAll('.btn')[1]);
+    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Latest'))!);
     expect(onFocusLatest).toHaveBeenCalledTimes(1);
-    fireEvent.click(container.querySelectorAll('.btn')[2]);
+
+    fireEvent.click(container.querySelector('button[aria-label="More actions"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Export SVG'))!,
+    );
     expect(onExportSvg).toHaveBeenCalledTimes(1);
-    fireEvent.click(container.querySelectorAll('.btn')[3]);
+
+    fireEvent.click(container.querySelector('button[aria-label="More actions"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Export PNG'))!,
+    );
     expect(onExportPng).toHaveBeenCalledTimes(1);
 
     expect(live).toBe(false);
@@ -359,7 +360,8 @@ describe('CommitDrawer', () => {
     );
     expect(view.container.textContent).toContain('src/old.ts →');
     expect(view.container.textContent).toContain('binary');
-    expect(view.container.textContent).toContain('+4 -2');
+    expect(view.container.textContent).toContain('+4');
+    expect(view.container.textContent).toContain('-2');
     expect(view.container.querySelectorAll('.file-row')).toHaveLength(4);
 
     fireEvent.click(view.container.querySelector('.drawer .icon-button')!);
@@ -416,7 +418,7 @@ describe('CommitDrawer', () => {
         onOpenDiff={onOpenDiff}
       />,
     );
-    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes.');
+    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes');
   });
 
   it('renders a compare-only drawer without commit metadata or parent chips', () => {
@@ -434,13 +436,15 @@ describe('CommitDrawer', () => {
       />,
     );
 
-    expect(container.querySelector('.drawer-kicker')?.textContent).toBe('Compare');
+    expect(container.querySelector('.drawer')?.getAttribute('aria-label')).toBe('Compare commits');
     expect(container.querySelector('.drawer-title')?.textContent).toContain('→');
-    expect(container.textContent).toContain('A: aaaaaaaaaaaaaaaa');
-    expect(container.textContent).toContain('B: bbbbbbbbbbbbbbbb');
+    expect(container.textContent).toContain('base');
+    expect(container.textContent).toContain('aaaaaaaa');
+    expect(container.textContent).toContain('target');
+    expect(container.textContent).toContain('bbbbbbbb');
     expect(container.querySelector('.parent-list')).toBeNull();
     expect(container.querySelector('.commit-message')).toBeNull();
-    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes.');
+    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes');
     expect(container.querySelectorAll('.file-row')).toHaveLength(0);
     expect(onSelectSha).not.toHaveBeenCalled();
     expect(onOpenDiff).not.toHaveBeenCalled();
@@ -460,17 +464,17 @@ describe('CommitDrawer', () => {
       />,
     );
 
-    expect(container.querySelector('.drawer-kicker')?.textContent).toBe('Compare');
+    expect(container.querySelector('.drawer')?.getAttribute('aria-label')).toBe('Compare commits');
     expect(container.querySelector('.drawer-title')?.textContent).toBe('11111111 → 22222222');
-    expect(container.textContent).toContain('A: 1111111111111111111111111111111111111111');
-    expect(container.textContent).toContain('B: 2222222222222222222222222222222222222222');
+    expect(container.textContent).toContain('11111111');
+    expect(container.textContent).toContain('22222222');
 
     fireEvent.click(container.querySelector('.file-row')!);
     expect(onOpenDiff).toHaveBeenCalledWith(
       '1111111111111111111111111111111111111111',
       '2222222222222222222222222222222222222222',
       'src/compare.ts',
-      expect.stringContaining('Compare'),
+      expect.stringContaining('11111111 → 22222222'),
       undefined,
     );
   });
@@ -523,7 +527,7 @@ describe('ContextMenu', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
 
     fireEvent.click(
-      Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Copy commit message')!,
+      Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Copy message')!,
     );
     expect(onAction).toHaveBeenLastCalledWith('copyMessage');
 
@@ -535,7 +539,7 @@ describe('ContextMenu', () => {
     expect(onAction).toHaveBeenLastCalledWith('cherryPick');
 
     const merge = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Merge feature/x into current',
+      (button) => button.textContent === 'Merge into current',
     ) as HTMLButtonElement;
     expect(merge.disabled).toBe(false);
     fireEvent.click(merge!);
@@ -543,7 +547,7 @@ describe('ContextMenu', () => {
 
     const disabled = renderMenu({ currentBranch: 'feature/x' });
     const disabledMerge = Array.from(disabled.container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Merge feature/x into current',
+      (button) => button.textContent === 'Merge into current',
     ) as HTMLButtonElement;
     expect(disabledMerge.disabled).toBe(true);
   });
@@ -561,8 +565,8 @@ describe('ContextMenu', () => {
     ) as HTMLButtonElement;
     expect(compare.disabled).toBe(true);
 
-    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('left: 764px');
-    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('top: 438px');
+    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('left: 772px');
+    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('top: 468px');
   });
 });
 
@@ -587,27 +591,28 @@ describe('Tooltip', () => {
     const { container } = render(<Tooltip commit={commitWithRefs} x={2000} y={2000} />);
     const tooltip = container.querySelector('.tooltip')!;
 
-    expect(tooltip.querySelector('.tooltip-sha')?.textContent).toBe('1111111111');
+    expect(tooltip.querySelector('.tooltip-sha')?.textContent).toBe('11111111');
     expect(tooltip.textContent).toContain('merge');
     expect(tooltip.textContent).toContain('develop');
     expect(tooltip.textContent).toContain('origin/develop');
-    expect(tooltip.textContent).not.toContain('v1.0.0');
+    expect(tooltip.textContent).toContain('+1');
     expect(tooltip.textContent).toContain('feat: rich tooltip');
     expect(tooltip.textContent).toContain('Kerem Acar');
-    expect(tooltip.textContent).toContain('kerem@example.com');
     expect(tooltip.textContent).toContain('2 parents');
-    expect(tooltip.querySelector('.tooltip-message')?.textContent).toHaveLength(220);
-    expect(tooltip.style.left).toBe(`${window.innerWidth - 360}px`);
-    expect(tooltip.style.top).toBe(`${window.innerHeight - 340}px`);
+    expect(tooltip.querySelector('.tooltip-message')?.textContent?.endsWith('…')).toBe(true);
+    expect(tooltip.style.left).toBe(`${window.innerWidth - 336}px`);
+    expect(tooltip.style.top).toBe(`${window.innerHeight - 240}px`);
   });
 
   it('omits the message block when the message is just the subject', () => {
-    const { container } = render(<Tooltip commit={commit({ message: 'same subject' })} x={10} y={10} />);
+    const { container } = render(
+      <Tooltip commit={commit({ subject: 'same subject', message: 'same subject' })} x={10} y={10} />,
+    );
     expect(container.querySelector('.tooltip-message')).toBeNull();
-    expect(container.querySelector('.tooltip')?.getAttribute('style')).toContain('left: 28px');
+    expect(container.querySelector('.tooltip')?.getAttribute('style')).toContain('left: 26px');
   });
 
-  it('uses the singular parent label and omits a message equal to the subject', () => {
+  it('omits parent count for normal single-parent commits and omits message equal to subject', () => {
     const subject = 'only one parent';
     const { container } = render(
       <Tooltip
@@ -616,7 +621,7 @@ describe('Tooltip', () => {
         y={10}
       />,
     );
-    expect(container.querySelector('.tooltip')?.textContent).toContain('1 parent');
+    expect(container.querySelector('.tooltip')?.textContent).not.toContain('1 parent');
     expect(container.querySelector('.tooltip-message')).toBeNull();
   });
 });
