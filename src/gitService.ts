@@ -305,8 +305,28 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
   const isRoot = (await execGit(repoPath, ['rev-list', '--max-parents=0', sha])).trim() === sha;
   const baseArgs = isRoot ? ['--root'] : [`${sha}^1`];
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', ...baseArgs, sha]),
-    execGit(repoPath, ['diff-tree', '--no-commit-id', '--numstat', '-r', '-M', ...baseArgs, sha]),
+    execGit(repoPath, [
+      '-c',
+      'core.quotepath=false',
+      'diff-tree',
+      '--no-commit-id',
+      '--name-status',
+      '-r',
+      '-M',
+      ...baseArgs,
+      sha,
+    ]),
+    execGit(repoPath, [
+      '-c',
+      'core.quotepath=false',
+      'diff-tree',
+      '--no-commit-id',
+      '--numstat',
+      '-r',
+      '-M',
+      ...baseArgs,
+      sha,
+    ]),
   ]);
   return mergeChanges(parseNameStatus(statusOutput), parseNumstat(numstatOutput));
 }
@@ -315,8 +335,8 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
   assertSha(a);
   assertSha(b);
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, ['diff', '--name-status', '-M', a, b]),
-    execGit(repoPath, ['diff', '--numstat', '-M', a, b]),
+    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--name-status', '-M', a, b]),
+    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--numstat', '-M', a, b]),
   ]);
   return mergeChanges(parseNameStatus(statusOutput), parseNumstat(numstatOutput));
 }

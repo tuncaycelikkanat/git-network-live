@@ -102,6 +102,16 @@ export interface AuthorRegistryOptions {
   authorColors?: Record<string, string>;
 }
 
+function nameQualityScore(value: string): number {
+  let score = 0;
+  if (value.includes(' ')) score += 100; // Real full name ("Elifsu Dallı", "Kerem Acar")
+  if (/[A-ZÇŞĞİÖÜ]/.test(value) && /[a-zçşğıöü]/.test(value)) score += 30; // Mixed case
+  if (!/\d/.test(value)) score += 20; // No digits (avoids "Kerem0Acar")
+  if (!/[-_]/.test(value)) score += 10; // No username punctuation
+  score += Math.min(value.length, 40);
+  return score;
+}
+
 export class AuthorRegistry {
   private readonly identities = new Map<string, AuthorIdentity>();
   private readonly byEmail = new Map<string, string>();
@@ -152,7 +162,11 @@ export class AuthorRegistry {
     }
 
     if (identity) {
-      if (aliasCanonical && identity.name !== aliasCanonical) identity.name = aliasCanonical;
+      if (aliasCanonical && identity.name !== aliasCanonical) {
+        identity.name = aliasCanonical;
+      } else if (!aliasCanonical && name !== 'Unknown' && nameQualityScore(name) > nameQualityScore(identity.name)) {
+        identity.name = name;
+      }
       if (foldedEmail) this.byEmail.set(foldedEmail, identity.key);
       if (loose) this.byLoose.set(loose, identity.key);
       const noreplyUser = foldedEmail ? parseGithubNoreply(foldedEmail) : null;
