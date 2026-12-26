@@ -1,0 +1,621 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { Commit, ExtensionSettings, FileChange, HostToWebview, Viewport, WebviewToHost } from '../src/types';
+import { buildGraphLayout, type LayoutCommit, type LayoutMode } from '../src/graphLayout';
+import { Toolbar, type AuthorOption } from './components/Toolbar';
+import { NetworkCanvas } from './NetworkCanvas';
+import { Minimap } from './components/Minimap';
+import { Tooltip } from './components/Tooltip';
+import { CommitDrawer } from './components/CommitDrawer';
+import { ContextMenu, type ContextAction } from './components/ContextMenu';
+import { buildSvg, exportPng } from './export';
+import { blobToBase64, formatDate, initials, shortSha } from './utils';
+
+interface VsCodeApi {
+  postMessage(message: WebviewToHost): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+}
+
+declare function acquireVsCodeApi(): VsCodeApi;
+
+interface Toast {
+  id: number;
+  message: string;
+  level: 'info' | 'warn' | 'error';
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  commit: Commit;
+  targetRef: string;
+}
+
+function resolveTheme(preference: ExtensionSettings['theme']): 'dark' | 'light' {
+  if (preference === 'github-dark') return 'dark';
+  if (preference === 'github-light') return 'light';
+  if (preference === 'dark') return 'dark';
+  if (preference === 'light') return 'light';
+  return document.body.classList.contains('vscode-light') ? 'light' : 'dark';
+}
+
+export function App() {
+  const vscode = useRef<VsCodeApi | null>(null);
+  if (!vscode.current) vscode.current = acquireVsCodeApi();
+
+  const [config, setConfig] = useState<ExtensionSettings | null>(null);
+  const [commits, setCommits] = useState<Commit[]>([]);
+  const [totalCommits, setTotalCommits] = useState(0);
+  const [loadedCommits, setLoadedCommits] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [headSha, setHeadSha] = useState<string | null>(null);
+  const [currentBranch, setCurrentBranch] = useState<string | null>(null);
+  const [lastUpdate, setLastUpdate] = useState<number | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [authorFilter, setAuthorFilter] = useState<Set<string>>(new Set());
+  const [branchFilter, setBranchFilter] = useState<Set<string>>(new Set());
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('branch');
+  const [highlightedAuthor, setHighlightedAuthor] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const [selectedSha, setSelectedSha] = useState<string | null>(null);
+  const [compareA, setCompareA] = useState<string | null>(null);
+  const [compareB, setCompareB] = useState<string | null>(null);
+  const [files, setFiles] = useState<FileChange[] | null>(null);
+  const [compareFiles, setCompareFiles] = useState<FileChange[] | null>(null);
+
+  const [hovered, setHovered] = useState<{ commit: Commit | null; x: number; y: number }>({
+    commit: null,
+    x: 0,
+    y: 0,
+  });
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 1 });
+  const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
+  const [focusToken, setFocusToken] = useState(0);
+  const [fitToken, setFitToken] = useState(1);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [loadingMore, setLoadingMore] = useState(false);
+  const initialFocusDone = useRef(false);
+
+  const selectedShaRef = useRef<string | null>(null);
+  const commitsRef = useRef<Commit[]>([]);
+  const compareRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
+
+  useEffect(() => {
+    commitsRef.current = commits;
+  }, [commits]);
+
+  useEffect(() => {
+    selectedShaRef.current = selectedSha;
+  }, [selectedSha]);
+
+  useEffect(() => {
+    compareRef.current = { a: compareA, b: compareB };
+  }, [compareA, compareB]);
+
+  const showToast = useCallback((message: string, level: Toast['level'] = 'info') => {
+    setToast({ id: Date.now(), message, level });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+    document.body.classList.toggle('theme-light', theme === 'light');
+  }, [theme]);
+
+  useEffect(() => {
+    document.body.classList.toggle('is-fullscreen', fullscreen);
+  }, [fullscreen]);
+
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      const message = event.data as HostToWebview;
+      if (!message || typeof message !== 'object') return;
+      switch (message.type) {
+        case 'init':
+          setConfig(message.config);
+          setCommits(message.data.commits);
+          setTotalCommits(message.data.totalCommits);
+          setLoadedCommits(message.data.loadedCommits);
+          setHasMore(message.data.hasMore);
+          setHeadSha(message.data.headSha);
+          setCurrentBranch(message.data.branch);
+          setLastUpdate(Date.now());
+          setTheme(resolveTheme(message.config.theme));
+          setLoadingMore(false);
+          setFocusToken((token) => token + 1);
+          break;
+        case 'update':
+          setConfig(message.config);
+          setTotalCommits(message.data.totalCommits);
+          setLoadedCommits(message.data.loadedCommits);
+          setHasMore(message.data.hasMore);
+          setHeadSha(message.data.headSha);
+          setCurrentBranch(message.data.branch);
+          setLastUpdate(Date.now());
+          setLoadingMore(false);
+          if (message.appended) {
+            setCommits((previous) => {
+              const seen = new Set(previous.map((commit) => commit.sha));
+              const merged = [...previous];
+              for (const commit of message.data.commits) {
+                if (!seen.has(commit.sha)) {
+                  seen.add(commit.sha);
+                  merged.push(commit);
+                }
+              }
+              return merged;
+            });
+          } else {
+            setCommits(message.data.commits);
+          }
+          break;
+        case 'commitFiles':
+          if (selectedShaRef.current === message.sha) setFiles(message.files);
+          break;
+        case 'compareFiles':
+          if (compareRef.current.a === message.a && compareRef.current.b === message.b) {
+            setCompareFiles(message.files);
+          }
+          break;
+        case 'toast':
+          showToast(message.message, message.level);
+          break;
+        case 'exportSaved':
+          showToast(message.message);
+          break;
+        case 'exportError':
+          showToast(message.message, 'error');
+          break;
+        case 'error':
+          setLoadingMore(false);
+          showToast(message.message, 'error');
+          break;
+      }
+    };
+    window.addEventListener('message', handler);
+    vscode.current?.postMessage({ type: 'ready' });
+    return () => window.removeEventListener('message', handler);
+  }, [showToast]);
+
+  const authors = useMemo<AuthorOption[]>(() => {
+    const map = new Map<string, AuthorOption>();
+    for (const commit of commits) {
+      const existing = map.get(commit.authorKey);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(commit.authorKey, {
+          key: commit.authorKey,
+          name: commit.authorName,
+          color: commit.authorColorLight,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [commits]);
+
+  const branches = useMemo(() => {
+    const set = new Set<string>();
+    for (const commit of commits) {
+      for (const ref of commit.refs) set.add(ref);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [commits]);
+
+  const fromTime = useMemo(() => (dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity), [dateFrom]);
+  const toTime = useMemo(() => (dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity), [dateTo]);
+
+  const filteredCommits = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return commits.filter((commit) => {
+      if (authorFilter.size > 0 && !authorFilter.has(commit.authorKey)) return false;
+      if (branchFilter.size > 0) {
+        const matchesBranch = Array.from(branchFilter).some(
+          (branch) =>
+            commit.refs.includes(branch) || commit.refs.some((ref) => ref === branch || ref.startsWith(`${branch}/`)),
+        );
+        if (!matchesBranch) return false;
+      }
+      if (commit.date < fromTime || commit.date > toTime) return false;
+      if (query) {
+        const haystack = [
+          commit.sha,
+          commit.subject,
+          commit.message,
+          commit.authorName,
+          commit.authorEmail,
+          commit.refs.join(' '),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [commits, search, authorFilter, branchFilter, fromTime, toTime]);
+
+  const layout = useMemo(() => {
+    const layoutCommits: LayoutCommit[] = filteredCommits.map((commit) => ({
+      sha: commit.sha,
+      parents: commit.parents,
+      authorKey: commit.authorKey,
+      authorName: commit.authorName,
+      authorColor: commit.authorColor,
+      authorColorLight: commit.authorColorLight,
+      date: commit.date,
+      subject: commit.subject,
+      refs: commit.refs,
+      refKinds: commit.refKinds,
+      isMerge: commit.isMerge,
+    }));
+    return buildGraphLayout(layoutCommits, {
+      layoutMode,
+      showRemoteRefs: config?.showRemoteRefs ?? true,
+      dedupeTrackingRefs: config?.dedupeTrackingRefs ?? true,
+      minSlotPx: 36,
+    });
+  }, [filteredCommits, config, layoutMode]);
+
+  const dateRange = useMemo(() => {
+    if (filteredCommits.length === 0) return null;
+    const dates = filteredCommits.map((commit) => commit.date);
+    return { min: Math.min(...dates), max: Math.max(...dates) };
+  }, [filteredCommits]);
+
+  useEffect(() => {
+    if (initialFocusDone.current || commits.length === 0) return;
+    initialFocusDone.current = true;
+    setFocusToken((token) => token + 1);
+  }, [commits]);
+
+  const selectedCommit = useMemo(
+    () => commits.find((commit) => commit.sha === selectedSha) ?? null,
+    [commits, selectedSha],
+  );
+  const comparing = Boolean(compareA && compareB);
+  const drawerCommit = comparing ? null : selectedCommit;
+  const drawerCompare = comparing ? { a: compareA as string, b: compareB as string } : null;
+  const drawerFiles = comparing ? compareFiles : files;
+  const drawerLoading = comparing ? !compareFiles : !selectedCommit || !files;
+
+  useEffect(() => {
+    if (selectedSha && !commits.some((commit) => commit.sha === selectedSha)) {
+      setSelectedSha(null);
+      setFiles(null);
+    }
+  }, [commits, selectedSha]);
+
+  const post = useCallback((message: WebviewToHost) => {
+    vscode.current?.postMessage(message);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    setFullscreen((value) => !value);
+    setFitToken((token) => token + 1);
+    post({ type: 'toggleFullscreen' });
+  }, [post]);
+
+  const selectCommit = useCallback(
+    (sha: string, metaKey: boolean) => {
+      if (metaKey) {
+        if (compareA === sha) {
+          setCompareA(null);
+          compareRef.current = { a: null, b: compareB };
+        } else if (compareB === sha) {
+          setCompareB(null);
+          compareRef.current = { a: compareA, b: null };
+        } else if (!compareA) {
+          setCompareA(sha);
+          compareRef.current = { a: sha, b: compareB };
+        } else {
+          setCompareB(sha);
+          compareRef.current = { a: compareA, b: sha };
+        }
+        return;
+      }
+      selectedShaRef.current = sha;
+      setSelectedSha(sha);
+      setCompareA(null);
+      setCompareB(null);
+      setFiles(null);
+      setCompareFiles(null);
+      post({ type: 'loadCommitFiles', sha });
+    },
+    [compareA, compareB, post],
+  );
+
+  useEffect(() => {
+    if (compareA && compareB) {
+      post({ type: 'loadCompareFiles', a: compareA, b: compareB });
+    }
+  }, [compareA, compareB, post]);
+
+  const updateViewport = useCallback((next: Viewport) => {
+    setViewport(next);
+  }, []);
+
+  const handleHover = useCallback((sha: string | null, x: number, y: number) => {
+    setHovered({
+      commit: sha ? (commitsRef.current.find((commit) => commit.sha === sha) ?? null) : null,
+      x,
+      y,
+    });
+  }, []);
+
+  const openContextMenu = useCallback((sha: string, x: number, y: number) => {
+    const commit = commitsRef.current.find((item) => item.sha === sha);
+    if (!commit) return;
+    const targetRef = commit.refs.find((ref) => commit.refKinds?.[ref] === 'local') ?? commit.refs[0] ?? commit.sha;
+    setContextMenu({ x, y, commit, targetRef });
+  }, []);
+
+  const runContextAction = useCallback(
+    (action: ContextAction) => {
+      if (!contextMenu) return;
+      const { commit, targetRef } = contextMenu;
+      setContextMenu(null);
+      switch (action) {
+        case 'copySha':
+          void navigator.clipboard.writeText(commit.sha);
+          showToast('SHA copied to clipboard');
+          break;
+        case 'copyMessage':
+          void navigator.clipboard.writeText(commit.message);
+          showToast('Commit message copied to clipboard');
+          break;
+        case 'compareHead':
+          if (!headSha) break;
+          setSelectedSha(null);
+          setFiles(null);
+          compareRef.current = { a: commit.sha, b: headSha };
+          setCompareA(commit.sha);
+          setCompareB(headSha);
+          setCompareFiles(null);
+          post({ type: 'loadCompareFiles', a: commit.sha, b: headSha });
+          break;
+        case 'checkout':
+          post({ type: 'checkout', ref: targetRef });
+          break;
+        case 'createBranch': {
+          const name = window.prompt('New branch name:', `feature/${shortSha(commit.sha)}`);
+          if (name && name.trim()) {
+            post({ type: 'createBranch', name: name.trim(), startSha: commit.sha });
+          }
+          break;
+        }
+        case 'merge':
+          post({ type: 'merge', branch: targetRef });
+          break;
+        case 'cherryPick':
+          post({ type: 'cherryPick', sha: commit.sha });
+          break;
+      }
+    },
+    [contextMenu, headSha, post, showToast],
+  );
+
+  const handleExportSvg = useCallback(async () => {
+    try {
+      const svg = buildSvg(layout, { dark: theme === 'dark' });
+      const filename = `git-network-${new Date().toISOString().slice(0, 10)}.svg`;
+      const data = await blobToBase64(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+      post({ type: 'exportSvg', filename, svg: data });
+    } catch (error) {
+      showToast(`SVG export failed: ${(error as Error).message}`, 'error');
+    }
+  }, [layout, post, showToast, theme]);
+
+  const handleExportPng = useCallback(async () => {
+    try {
+      const blob = await exportPng(layout, 2, theme === 'dark');
+      const filename = `git-network-${new Date().toISOString().slice(0, 10)}.png`;
+      const data = await blobToBase64(blob);
+      post({ type: 'exportPng', filename, png: data });
+    } catch (error) {
+      showToast(`PNG export failed: ${(error as Error).message}`, 'error');
+    }
+  }, [layout, post, showToast, theme]);
+
+  const toggleAuthor = useCallback((key: string) => {
+    setAuthorFilter((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const toggleBranch = useCallback((branch: string) => {
+    setBranchFilter((current) => {
+      const next = new Set(current);
+      if (next.has(branch)) next.delete(branch);
+      else next.add(branch);
+      return next;
+    });
+  }, []);
+
+  const resetFilters = useCallback(() => {
+    setSearch('');
+    setAuthorFilter(new Set());
+    setBranchFilter(new Set());
+    setDateFrom('');
+    setDateTo('');
+  }, []);
+
+  const handleLoadMore = useCallback(() => {
+    setLoadingMore(true);
+    post({ type: 'loadMore' });
+  }, [post]);
+
+  const openDiff = useCallback(
+    (a: string, b: string, path: string, title: string) => {
+      post({ type: 'openDiff', a, b, path, title });
+    },
+    [post],
+  );
+
+  const currentCommit = contextMenu?.commit ?? null;
+
+  return (
+    <div className="app">
+      <Toolbar
+        search={search}
+        onSearchChange={setSearch}
+        authors={authors}
+        authorFilter={authorFilter}
+        onToggleAuthor={toggleAuthor}
+        branches={branches}
+        branchFilter={branchFilter}
+        onToggleBranch={toggleBranch}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onDateFrom={setDateFrom}
+        onDateTo={setDateTo}
+        onResetFilters={resetFilters}
+        onFetch={() => post({ type: 'fetch' })}
+        onExportSvg={handleExportSvg}
+        onExportPng={() => void handleExportPng()}
+        onFocusLatest={() => setFocusToken((token) => token + 1)}
+        loadedCommits={loadedCommits}
+        totalCommits={totalCommits}
+        live={true}
+        lastUpdate={lastUpdate}
+        showFilters={showFilters}
+        onToggleFilters={() => setShowFilters((value) => !value)}
+        layoutMode={layoutMode}
+        onLayoutModeChange={setLayoutMode}
+        fullscreen={fullscreen}
+        onToggleFullscreen={toggleFullscreen}
+      />
+
+      <div className="main">
+        <aside className="owners" aria-label="Developers">
+          <div className="owners-header">
+            <span>Owners</span>
+            <span>{layout.lanes.length}</span>
+          </div>
+          <div className="owners-list">
+            {layout.lanes.map((lane) => {
+              const avatarColor = theme === 'dark' ? lane.color : lane.colorLight;
+              return (
+                <button
+                  key={lane.key}
+                  type="button"
+                  className={`owner-item ${authorFilter.has(lane.key) ? 'active' : ''}`}
+                  onClick={() => toggleAuthor(lane.key)}
+                  onMouseEnter={() => setHighlightedAuthor(lane.key)}
+                  onMouseLeave={() => setHighlightedAuthor(null)}
+                  title={`Filter by ${lane.name} (hover to highlight)`}
+                >
+                  <span className="owner-avatar" style={{ borderColor: avatarColor, color: avatarColor }}>
+                    {initials(lane.name)}
+                  </span>
+                  <span className="owner-name">{lane.name}</span>
+                  <span className="owner-count">{lane.commitCount}</span>
+                </button>
+              );
+            })}
+            {layout.lanes.length === 0 && <div className="owners-empty muted">No authors yet</div>}
+          </div>
+        </aside>
+
+        <div className="canvas-column">
+          {dateRange && (
+            <div className="date-axis" aria-label="Commit date range">
+              <div className="date-axis-track">
+                {Array.from({ length: 5 }, (_, index) => {
+                  const date = new Date(dateRange.min + ((dateRange.max - dateRange.min) * index) / 4);
+                  return <span key={date.getTime()}>{formatDate(date.getTime())}</span>;
+                })}
+              </div>
+            </div>
+          )}
+          <NetworkCanvas
+            layout={layout}
+            viewport={viewport}
+            onViewportChange={updateViewport}
+            selectedSha={selectedSha}
+            compareA={compareA}
+            compareB={compareB}
+            highlightedAuthor={highlightedAuthor}
+            dark={theme === 'dark'}
+            onHover={handleHover}
+            onSelect={selectCommit}
+            onContextMenu={openContextMenu}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            loadedCommits={loadedCommits}
+            totalCommits={totalCommits}
+            onLoadMore={handleLoadMore}
+            onSizeChange={setCanvasSize}
+            focusToken={focusToken}
+            fitToken={fitToken}
+            fullscreen={fullscreen}
+            loadMoreStep={config?.loadMoreStep ?? 250}
+          />
+          <Minimap layout={layout} viewport={viewport} viewSize={canvasSize} onViewportChange={updateViewport} />
+        </div>
+      </div>
+
+      {drawerCommit || drawerCompare ? (
+        <CommitDrawer
+          commit={drawerCommit}
+          compare={drawerCompare}
+          files={drawerFiles}
+          loading={drawerLoading}
+          onClose={() => {
+            setSelectedSha(null);
+            setCompareA(null);
+            setCompareB(null);
+            setFiles(null);
+            setCompareFiles(null);
+          }}
+          onSelectSha={(sha) => {
+            setSelectedSha(sha);
+            setCompareA(null);
+            setCompareB(null);
+            setFiles(null);
+            setCompareFiles(null);
+            post({ type: 'loadCommitFiles', sha });
+          }}
+          onOpenDiff={openDiff}
+        />
+      ) : null}
+
+      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} />
+
+      {contextMenu && currentCommit ? (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          commit={currentCommit}
+          targetRef={contextMenu.targetRef}
+          currentBranch={currentBranch}
+          onClose={() => setContextMenu(null)}
+          onAction={runContextAction}
+        />
+      ) : null}
+
+      {toast ? (
+        <div className={`toast ${toast.level}`} key={toast.id} role="status">
+          {toast.message}
+        </div>
+      ) : null}
+
+      {!config ? <div className="boot">Loading repository…</div> : null}
+    </div>
+  );
+}
