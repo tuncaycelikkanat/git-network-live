@@ -136,7 +136,11 @@ function filterRefs(commit: LayoutCommit, options: LayoutOptions): string[] {
       refs.filter((name) => {
         const kind = commit.refKinds?.[name];
         if (!showRemote && kind === 'remote') return false;
-        if (dedupe && kind === 'remote' && localRefs.size > 0) return false;
+        if (dedupe && kind === 'remote' && localRefs.size > 0) {
+          const slash = name.indexOf('/');
+          const shortName = slash === -1 ? name : name.slice(slash + 1);
+          if (localRefs.has(shortName)) return false;
+        }
         return true;
       }),
     ),
@@ -227,14 +231,30 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
   const railByChain = new Map<number, number>();
   const railLabels = new Map<number, string>();
 
-  // Reserve rail 0 exclusively for main/master and rail 1 for develop/dev when present,
-  // so feature/fix branches ALWAYS open downward below develop and never jump up onto main.
+  // Reserve rail 0 for local main/master; if origin/main diverges from local main,
+  // place it on an adjacent rail above develop so local main never drops onto develop's rail (B9).
+  const hasLocalMain = chains.some(
+    (c) =>
+      c.priority === 0 && c.shas.some((sha) => /^(main|master)$/i.test(primaryRefLabel(bySha.get(sha)?.refs) ?? '')),
+  );
   const hasMainRail = chains.some((c) => c.priority === 0);
   const hasDevelopRail = chains.some((c) => c.priority === 1);
   const featureStartRail = (hasMainRail ? 1 : 0) + (hasDevelopRail ? 1 : 0);
 
   for (const chain of chains) {
-    const startRail = chain.priority === 0 ? 0 : chain.priority === 1 ? (hasMainRail ? 1 : 0) : featureStartRail;
+    const isLocalMainChain =
+      chain.priority === 0 &&
+      chain.shas.some((sha) => /^(main|master)$/i.test(primaryRefLabel(bySha.get(sha)?.refs) ?? ''));
+    const startRail =
+      chain.priority === 0
+        ? isLocalMainChain || !hasLocalMain
+          ? 0
+          : 1
+        : chain.priority === 1
+          ? hasMainRail
+            ? 1
+            : 0
+          : featureStartRail;
     while (railSpans.length <= startRail) {
       railSpans.push([]);
     }

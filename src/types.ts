@@ -103,9 +103,9 @@ export type WebviewToHost =
   | { type: 'compare'; sha: string }
   | { type: 'loadCommitFiles'; sha: string }
   | { type: 'loadCompareFiles'; a: string; b: string }
-  | { type: 'openDiff'; a: string; b: string; path: string; title: string }
+  | { type: 'openDiff'; a: string; b: string; path: string; oldPath?: string; title: string }
   | { type: 'checkout'; ref: string }
-  | { type: 'createBranch'; name: string; startSha: string }
+  | { type: 'createBranch'; name?: string; startSha: string }
   | { type: 'merge'; branch: string }
   | { type: 'cherryPick'; sha: string }
   | { type: 'exportSvg'; filename: string; svg: string }

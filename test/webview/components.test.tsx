@@ -355,6 +355,7 @@ describe('CommitDrawer', () => {
       '1111111111111111111111111111111111111111',
       'src/a.ts',
       expect.stringContaining('src/a.ts'),
+      undefined,
     );
     expect(view.container.textContent).toContain('src/old.ts →');
     expect(view.container.textContent).toContain('binary');
@@ -387,6 +388,7 @@ describe('CommitDrawer', () => {
       '4444444444444444444444444444444444444444',
       'src/a.ts',
       expect.stringContaining(EMPTY_TREE.slice(0, 8)),
+      undefined,
     );
     expect(container.querySelector('.drawer-empty')).toBeNull();
 
@@ -469,6 +471,7 @@ describe('CommitDrawer', () => {
       '2222222222222222222222222222222222222222',
       'src/compare.ts',
       expect.stringContaining('Compare'),
+      undefined,
     );
   });
 

@@ -8,7 +8,7 @@ import { Tooltip } from './components/Tooltip';
 import { CommitDrawer } from './components/CommitDrawer';
 import { ContextMenu, type ContextAction } from './components/ContextMenu';
 import { buildSvg, exportPng } from './export';
-import { blobToBase64, formatDate, initials, shortSha } from './utils';
+import { blobToBase64, formatDate, initials } from './utils';
 
 interface VsCodeApi {
   postMessage(message: WebviewToHost): void;
@@ -220,17 +220,37 @@ export function App() {
   const fromTime = useMemo(() => (dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity), [dateFrom]);
   const toTime = useMemo(() => (dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity), [dateTo]);
 
+  const reachableForBranches = useMemo(() => {
+    if (branchFilter.size === 0) return null;
+    const bySha = new Map(commits.map((c) => [c.sha, c]));
+    const reachable = new Set<string>();
+    const stack: string[] = [];
+    for (const commit of commits) {
+      const matchesTip = Array.from(branchFilter).some(
+        (branch) =>
+          commit.refs.includes(branch) || commit.refs.some((ref) => ref === branch || ref.startsWith(`${branch}/`)),
+      );
+      if (matchesTip) stack.push(commit.sha);
+    }
+    while (stack.length > 0) {
+      const sha = stack.pop()!;
+      if (reachable.has(sha)) continue;
+      reachable.add(sha);
+      const commit = bySha.get(sha);
+      if (commit) {
+        for (const parent of commit.parents) {
+          if (bySha.has(parent) && !reachable.has(parent)) stack.push(parent);
+        }
+      }
+    }
+    return reachable;
+  }, [commits, branchFilter]);
+
   const filteredCommits = useMemo(() => {
     const query = search.trim().toLowerCase();
     return commits.filter((commit) => {
       if (authorFilter.size > 0 && !authorFilter.has(commit.authorKey)) return false;
-      if (branchFilter.size > 0) {
-        const matchesBranch = Array.from(branchFilter).some(
-          (branch) =>
-            commit.refs.includes(branch) || commit.refs.some((ref) => ref === branch || ref.startsWith(`${branch}/`)),
-        );
-        if (!matchesBranch) return false;
-      }
+      if (reachableForBranches && !reachableForBranches.has(commit.sha)) return false;
       if (commit.date < fromTime || commit.date > toTime) return false;
       if (query) {
         const haystack = [
@@ -247,7 +267,7 @@ export function App() {
       }
       return true;
     });
-  }, [commits, search, authorFilter, branchFilter, fromTime, toTime]);
+  }, [commits, search, authorFilter, reachableForBranches, fromTime, toTime]);
 
   const layout = useMemo(() => {
     const layoutCommits: LayoutCommit[] = filteredCommits.map((commit) => ({
@@ -271,11 +291,21 @@ export function App() {
     });
   }, [filteredCommits, config, layoutMode]);
 
-  const dateRange = useMemo(() => {
-    if (filteredCommits.length === 0) return null;
-    const dates = filteredCommits.map((commit) => commit.date);
-    return { min: Math.min(...dates), max: Math.max(...dates) };
-  }, [filteredCommits]);
+  const dateTicks = useMemo(() => {
+    const nodes = Array.from(layout.nodes.values()).sort((a, b) => a.x - b.x);
+    if (nodes.length === 0) return [];
+    const minSpacingPx = 130;
+    const ticks: Array<{ sha: string; x: number; label: string }> = [];
+    let lastScreenX = -Infinity;
+    for (const node of nodes) {
+      const screenX = node.x * viewport.k + viewport.x;
+      if (screenX < 10 || screenX > canvasSize.width - 70) continue;
+      if (screenX - lastScreenX < minSpacingPx) continue;
+      ticks.push({ sha: node.sha, x: screenX, label: formatDate(node.date) });
+      lastScreenX = screenX;
+    }
+    return ticks;
+  }, [layout, viewport, canvasSize.width]);
 
   useEffect(() => {
     if (initialFocusDone.current || commits.length === 0) return;
@@ -392,10 +422,8 @@ export function App() {
           post({ type: 'checkout', ref: targetRef });
           break;
         case 'createBranch': {
-          const name = window.prompt('New branch name:', `feature/${shortSha(commit.sha)}`);
-          if (name && name.trim()) {
-            post({ type: 'createBranch', name: name.trim(), startSha: commit.sha });
-          }
+          // Prompt on the extension host via showInputBox (window.prompt is unsupported in VS Code webviews).
+          post({ type: 'createBranch', startSha: commit.sha });
           break;
         }
         case 'merge':
@@ -463,8 +491,8 @@ export function App() {
   }, [post]);
 
   const openDiff = useCallback(
-    (a: string, b: string, path: string, title: string) => {
-      post({ type: 'openDiff', a, b, path, title });
+    (a: string, b: string, path: string, title: string, oldPath?: string) => {
+      post({ type: 'openDiff', a, b, path, oldPath, title });
     },
     [post],
   );
@@ -539,14 +567,16 @@ export function App() {
         </aside>
 
         <div className="canvas-column">
-          {dateRange && (
-            <div className="date-axis" aria-label="Commit date range">
-              <div className="date-axis-track">
-                {Array.from({ length: 5 }, (_, index) => {
-                  const date = new Date(dateRange.min + ((dateRange.max - dateRange.min) * index) / 4);
-                  return <span key={date.getTime()}>{formatDate(date.getTime())}</span>;
-                })}
-              </div>
+          {dateTicks.length > 0 && (
+            <div className="date-axis" aria-label="Commit date range" style={{ position: 'relative' }}>
+              {dateTicks.map((tick) => (
+                <span
+                  key={tick.sha}
+                  style={{ position: 'absolute', left: `${Math.round(tick.x)}px`, transform: 'translateX(-50%)' }}
+                >
+                  {tick.label}
+                </span>
+              ))}
             </div>
           )}
           <NetworkCanvas

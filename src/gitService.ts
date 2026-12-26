@@ -107,10 +107,20 @@ export function selectRefs(
   options: { showRemoteRefs: boolean; dedupeTrackingRefs: boolean },
 ): string[] {
   const locals = refs.filter((ref) => ref.kind === 'local').map((ref) => ref.name);
+  const localSet = new Set(locals);
   const remotes = refs.filter((ref) => ref.kind === 'remote').map((ref) => ref.name);
   const tags = refs.filter((ref) => ref.kind === 'tag').map((ref) => ref.name);
   if (!options.showRemoteRefs) return Array.from(new Set([...locals, ...tags]));
-  if (options.dedupeTrackingRefs && locals.length > 0) return Array.from(new Set([...locals, ...tags]));
+  if (options.dedupeTrackingRefs && localSet.size > 0) {
+    // Only hide remote-tracking refs whose branch name matches a local ref on this commit
+    // (e.g. hide `origin/main` when `main` is here, but keep unrelated `origin/release`).
+    const visibleRemotes = remotes.filter((remote) => {
+      const slash = remote.indexOf('/');
+      const shortName = slash === -1 ? remote : remote.slice(slash + 1);
+      return !localSet.has(shortName);
+    });
+    return Array.from(new Set([...locals, ...visibleRemotes, ...tags]));
+  }
   return Array.from(new Set([...locals, ...remotes, ...tags]));
 }
 
@@ -124,11 +134,24 @@ export async function getRefMap(
   return result;
 }
 
+async function hasValidHead(repoPath: string): Promise<boolean> {
+  try {
+    await execGit(repoPath, ['rev-parse', '--verify', 'HEAD']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadCommits(repoPath: string, limit: number, skip = 0): Promise<RawCommit[]> {
   const format = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e';
+  // Exclude stash and notes commits (which `--all` erroneously includes).
+  const includeHead = await hasValidHead(repoPath);
+  const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
   const output = await execGit(repoPath, [
     'log',
-    '--all',
+    ...refArgs,
+    '--date-order',
     `--format=${format}`,
     '--skip',
     String(Math.max(0, skip)),
@@ -139,7 +162,9 @@ export async function loadCommits(repoPath: string, limit: number, skip = 0): Pr
 }
 
 export async function countCommits(repoPath: string): Promise<number> {
-  const output = await execGit(repoPath, ['rev-list', '--all', '--count']);
+  const includeHead = await hasValidHead(repoPath);
+  const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
+  const output = await execGit(repoPath, ['rev-list', ...refArgs, '--count']);
   return Number(output.trim()) || 0;
 }
 
@@ -195,12 +220,22 @@ function assertSha(value: string): void {
   if (!SHA_RE.test(value)) throw new Error('Invalid commit identifier.');
 }
 
+function hasControlOrSpace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function assertRev(value: string): void {
   if (!value || value.startsWith('-')) throw new Error('Invalid revision.');
   if (value.includes('..') || value.includes('@{') || value.includes('\\')) {
     throw new Error('Invalid revision.');
   }
-  if (!/^[A-Za-z0-9._/^-]+$/.test(value)) throw new Error('Invalid revision.');
+  // Allow Unicode letters (e.g. Turkish branch names like `özellik/giriş`) while
+  // rejecting whitespace, control chars and git rev-syntax metacharacters.
+  if (hasControlOrSpace(value) || /[~:?*[]/.test(value)) throw new Error('Invalid revision.');
 }
 
 function assertBranchName(value: string): void {
@@ -208,8 +243,8 @@ function assertBranchName(value: string): void {
   if (value.includes('..') || value.includes('@{') || value.includes('\\') || value.includes(' ')) {
     throw new Error('Invalid branch name.');
   }
-  if (!/^[A-Za-z0-9._/-]+$/.test(value)) throw new Error('Invalid branch name.');
-  if (value.startsWith('.') || value.endsWith('.') || value.endsWith('.lock')) {
+  if (hasControlOrSpace(value) || /[~^:?*[]/.test(value)) throw new Error('Invalid branch name.');
+  if (value.startsWith('.') || value.endsWith('.') || value.endsWith('.lock') || value.endsWith('/')) {
     throw new Error('Invalid branch name.');
   }
 }
@@ -343,18 +378,19 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
 
 export async function checkout(repoPath: string, ref: string): Promise<string> {
   assertRev(ref);
-  return execGit(repoPath, ['checkout', ref], 180_000);
+  return execGit(repoPath, ['checkout', '--end-of-options', ref], 180_000);
 }
 
 export async function createBranch(repoPath: string, name: string, startSha: string): Promise<string> {
   assertBranchName(name);
   assertSha(startSha);
+  await execGit(repoPath, ['check-ref-format', '--branch', name]);
   return execGit(repoPath, ['branch', name, startSha], 180_000);
 }
 
 export async function merge(repoPath: string, branch: string): Promise<string> {
   assertRev(branch);
-  return execGit(repoPath, ['merge', '--no-edit', branch], 180_000);
+  return execGit(repoPath, ['merge', '--no-edit', '--end-of-options', branch], 180_000);
 }
 
 export async function cherryPick(repoPath: string, sha: string): Promise<string> {

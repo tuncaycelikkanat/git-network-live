@@ -1,5 +1,5 @@
 import type { Commit, FileChange } from '../../src/types';
-import { EMPTY_TREE, formatDate, shortSha, statusLabel } from '../utils';
+import { EMPTY_TREE, formatDate, shortSha } from '../utils';
 
 interface CommitDrawerProps {
   commit: Commit | null;
@@ -8,7 +8,7 @@ interface CommitDrawerProps {
   loading: boolean;
   onClose: () => void;
   onSelectSha: (sha: string) => void;
-  onOpenDiff: (a: string, b: string, path: string, title: string) => void;
+  onOpenDiff: (a: string, b: string, path: string, title: string, oldPath?: string) => void;
 }
 
 export function CommitDrawer({ commit, compare, files, loading, onClose, onSelectSha, onOpenDiff }: CommitDrawerProps) {
@@ -89,7 +89,7 @@ export function CommitDrawer({ commit, compare, files, loading, onClose, onSelec
               <button
                 key={`${file.status}-${file.oldPath ?? ''}-${file.path}`}
                 className="file-row"
-                onClick={() => onOpenDiff(a, b, file.path, label)}
+                onClick={() => onOpenDiff(a, b, file.path, label, file.oldPath)}
                 disabled={!b}
                 title={`Open diff for ${file.path}`}
               >
@@ -106,7 +106,7 @@ export function CommitDrawer({ commit, compare, files, loading, onClose, onSelec
       </div>
 
       <div className="drawer-foot">
-        <span className="muted">{statusLabel('M')} click a file to open a diff</span>
+        <span className="muted">Click a file to open a side-by-side diff</span>
       </div>
     </aside>
   );
