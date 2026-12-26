@@ -87,8 +87,16 @@ describe('Minimap', () => {
 
     fireEvent.click(svg, { clientX: 150, clientY: 50 });
 
-    const pointX = 0.75 * graph.width;
-    const pointY = 0.5 * graph.height;
+    const padX = 32;
+    const padY = 20;
+    const vbW = Math.max(graph.width, 320) + padX * 2;
+    const vbH = Math.max(graph.height, 120) + padY * 2;
+    const scale = Math.min(200 / vbW, 100 / vbH);
+    const renderedW = vbW * scale;
+    const offsetX = (200 - renderedW) / 2;
+    const fx = Math.max(0, Math.min(1, (150 - offsetX) / renderedW));
+    const pointX = -padX + fx * vbW;
+    const pointY = -padY + 0.5 * vbH;
     expect(onViewportChange).toHaveBeenCalledWith({
       x: 800 / 2 - pointX * 2,
       y: 600 / 2 - pointY * 2,
