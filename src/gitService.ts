@@ -6,8 +6,12 @@ export interface RawCommit {
   parents: string[];
   authorName: string;
   authorEmail: string;
-  /** Unix timestamp in milliseconds. */
+  /** Unix timestamp in milliseconds (author date). */
   date: number;
+  /** Unix timestamp in milliseconds (committer date, optional for legacy fixtures). */
+  committerDate?: number;
+  /** Tree object hash (optional for legacy fixtures). */
+  tree?: string;
   subject: string;
   message: string;
   refs: string[];
@@ -36,8 +40,33 @@ const SAFE_GIT_CONFIG = [
   '-c',
   'diff.external=',
   '-c',
+  'log.showSignature=false',
+  '-c',
   'protocol.ext.allow=never',
 ];
+
+const DIFF_SAFE_FLAGS = ['--no-ext-diff', '--no-textconv'];
+
+const STRIPPED_GIT_ENV_KEYS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+];
+
+function buildSafeGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of STRIPPED_GIT_ENV_KEYS) {
+    delete env[key];
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_OPTIONAL_LOCKS = '0';
+  env.GIT_PAGER = 'cat';
+  env.GIT_NO_LAZY_FETCH = '1';
+  return env;
+}
 
 function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -49,13 +78,7 @@ function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string
         maxBuffer: MAX_BUFFER,
         timeout,
         windowsHide: true,
-        env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: '0',
-          GIT_OPTIONAL_LOCKS: '0',
-          GIT_PAGER: 'cat',
-          GIT_CONFIG_NOSYSTEM: '1',
-        },
+        env: buildSafeGitEnv(),
       },
       (error, stdout, stderr) => {
         if (error) {
@@ -78,10 +101,23 @@ export function parseGitLog(output: string): RawCommit[] {
     if (!record.trim()) continue;
     const parts = record.split('\x1f');
     if (parts.length < 6) continue;
-    const [sha, parents, authorName, authorEmail, dateRaw, subject, ...bodyParts] = parts;
+    const [sha, parents, authorName, authorEmail, dateRaw, subject, ...rest] = parts;
     if (!SHA_RE.test(sha)) continue;
     const timestamp = Number(dateRaw);
     if (!Number.isFinite(timestamp)) continue;
+
+    // Support both legacy 7-field format (%H,%P,%an,%ae,%at,%s,%b)
+    // and extended 9-field format (%H,%P,%aN,%aE,%at,%s,%ct,%T,%b).
+    let committerDate: number | undefined;
+    let tree: string | undefined;
+    let bodyParts = rest;
+    if (rest.length >= 2 && /^\d+$/.test(rest[0] ?? '') && SHA_RE.test(rest[1] ?? '')) {
+      const ct = Number(rest[0]);
+      if (Number.isFinite(ct)) committerDate = ct * 1000;
+      tree = rest[1];
+      bodyParts = rest.slice(2);
+    }
+
     const body = bodyParts.join('\x1f').trim();
     commits.push({
       sha,
@@ -89,6 +125,8 @@ export function parseGitLog(output: string): RawCommit[] {
       authorName: authorName ?? '',
       authorEmail: authorEmail ?? '',
       date: timestamp * 1000,
+      ...(committerDate !== undefined ? { committerDate } : {}),
+      ...(tree !== undefined ? { tree } : {}),
       subject: subject ?? '',
       message: body ? `${subject ?? ''}\n\n${body}` : (subject ?? ''),
       refs: [],
@@ -173,13 +211,14 @@ async function hasValidHead(repoPath: string): Promise<boolean> {
 }
 
 export async function loadCommits(repoPath: string, limit: number, skip = 0): Promise<RawCommit[]> {
-  const format = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1e';
+  const format = '%H%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%s%x1f%ct%x1f%T%x1f%b%x1e';
   // Exclude stash and notes commits (which `--all` erroneously includes).
   const includeHead = await hasValidHead(repoPath);
   const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
   const output = await execGit(repoPath, [
     'log',
     ...refArgs,
+    '--no-show-signature',
     '--date-order',
     `--format=${format}`,
     '--skip',
@@ -284,62 +323,57 @@ interface NumstatEntry {
   binary: boolean;
 }
 
-function parseNameStatus(output: string): Array<{ status: FileChange['status']; path: string; oldPath?: string }> {
+function parseNameStatusZ(output: string): Array<{ status: FileChange['status']; path: string; oldPath?: string }> {
   const entries: Array<{ status: FileChange['status']; path: string; oldPath?: string }> = [];
-  for (const line of output.split('\n')) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
-    if (parts.length < 2) continue;
-    const code = parts[0];
+  const tokens = output.split('\0');
+  let i = 0;
+  while (i < tokens.length) {
+    const code = tokens[i++];
+    if (!code) continue;
     const status = (code[0] ?? 'M') as FileChange['status'];
-    if ((status === 'R' || status === 'C') && parts.length >= 3) {
-      entries.push({ status, path: parts[2], oldPath: parts[1] });
+    if (status === 'R' || status === 'C') {
+      const oldPath = tokens[i++];
+      const newPath = tokens[i++];
+      if (oldPath !== undefined && newPath !== undefined) {
+        entries.push({ status, path: newPath, oldPath });
+      }
     } else {
-      entries.push({ status, path: parts[1] });
+      const filePath = tokens[i++];
+      if (filePath !== undefined) {
+        entries.push({ status, path: filePath });
+      }
     }
   }
   return entries;
 }
 
-function parseNumstat(output: string): Map<string, NumstatEntry> {
+function parseNumstatZ(output: string): Map<string, NumstatEntry> {
   const result = new Map<string, NumstatEntry>();
-  for (const line of output.split('\n')) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
+  const tokens = output.split('\0');
+  let i = 0;
+  while (i < tokens.length) {
+    const record = tokens[i++];
+    if (!record) continue;
+    const parts = record.split('\t');
     if (parts.length < 3) continue;
-    const [add, del, rawPath] = parts;
+    const [add, del, inlinePath] = parts;
     const binary = add === '-' || del === '-';
     const entry: NumstatEntry = {
       additions: binary ? 0 : Number(add) || 0,
       deletions: binary ? 0 : Number(del) || 0,
       binary,
     };
-    const rename = splitRenamePath(rawPath);
-    if (rename) {
-      result.set(rename.newPath, entry);
-      result.set(rename.oldPath, entry);
+    if (inlinePath === '') {
+      // Rename/copy under -z emits: "<add>\t<del>\t\0<oldPath>\0<newPath>\0"
+      const oldPath = tokens[i++];
+      const newPath = tokens[i++];
+      if (oldPath !== undefined) result.set(oldPath, entry);
+      if (newPath !== undefined) result.set(newPath, entry);
     } else {
-      result.set(rawPath, entry);
+      result.set(inlinePath, entry);
     }
   }
   return result;
-}
-
-function splitRenamePath(path: string): { oldPath: string; newPath: string } | null {
-  const arrow = path.indexOf(' => ');
-  if (arrow === -1) return null;
-  const left = path.slice(0, arrow);
-  const right = path.slice(arrow + 4);
-  const brace = left.lastIndexOf('{');
-  if (brace !== -1 && right.includes('}')) {
-    const close = right.indexOf('}');
-    const prefix = left.slice(0, brace);
-    const suffix = right.slice(close + 1);
-    const oldName = left.slice(brace + 1);
-    const newName = right.slice(0, close);
-    return { oldPath: `${prefix}${oldName}${suffix}`, newPath: `${prefix}${newName}${suffix}` };
-  }
-  return { oldPath: left, newPath: right };
 }
 
 function mergeChanges(
@@ -373,8 +407,10 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
       '-c',
       'core.quotepath=false',
       'diff-tree',
+      ...DIFF_SAFE_FLAGS,
       '--no-commit-id',
       '--name-status',
+      '-z',
       '-r',
       '-M',
       ...baseArgs,
@@ -384,30 +420,47 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
       '-c',
       'core.quotepath=false',
       'diff-tree',
+      ...DIFF_SAFE_FLAGS,
       '--no-commit-id',
       '--numstat',
+      '-z',
       '-r',
       '-M',
       ...baseArgs,
       sha,
     ]),
   ]);
-  return mergeChanges(parseNameStatus(statusOutput), parseNumstat(numstatOutput));
+  return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
 
 export async function getCompareFiles(repoPath: string, a: string, b: string): Promise<FileChange[]> {
   assertSha(a);
   assertSha(b);
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--name-status', '-M', a, b]),
-    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', '--numstat', '-M', a, b]),
+    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--name-status', '-z', '-M', a, b]),
+    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--numstat', '-z', '-M', a, b]),
   ]);
-  return mergeChanges(parseNameStatus(statusOutput), parseNumstat(numstatOutput));
+  return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
+}
+
+async function refExists(repoPath: string, fullRef: string): Promise<boolean> {
+  try {
+    await execGit(repoPath, ['show-ref', '--verify', '--quiet', fullRef]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function checkout(repoPath: string, ref: string): Promise<string> {
   assertRev(ref);
-  return execGit(repoPath, ['checkout', '--end-of-options', ref], 180_000);
+  if (await refExists(repoPath, `refs/heads/${ref}`)) {
+    return execGit(repoPath, ['switch', '--end-of-options', ref], 180_000);
+  }
+  if (await refExists(repoPath, `refs/remotes/${ref}`)) {
+    return execGit(repoPath, ['switch', '--track', '--end-of-options', ref], 180_000);
+  }
+  return execGit(repoPath, ['switch', '--detach', '--end-of-options', ref], 180_000);
 }
 
 export async function createBranch(repoPath: string, name: string, startSha: string): Promise<string> {
