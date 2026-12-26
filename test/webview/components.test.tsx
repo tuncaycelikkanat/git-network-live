@@ -309,6 +309,64 @@ describe('Toolbar', () => {
     expect(live).toBe(false);
     expect(lastUpdate).toBeNull();
   });
+
+  it('controls View menu options, authors toggle, and closes popovers on Escape and outside click', () => {
+    const onLabelModeChange = vi.fn();
+    const onToggleTags = vi.fn();
+    const onToggleMinimap = vi.fn();
+    const onToggleFullscreen = vi.fn();
+    const onToggleAuthors = vi.fn();
+    const onCloseFilters = vi.fn();
+    const { container } = renderToolbar({
+      onLabelModeChange,
+      onToggleTags,
+      onToggleMinimap,
+      onToggleFullscreen,
+      onToggleAuthors,
+      onCloseFilters,
+      showFilters: true,
+    });
+
+    fireEvent.click(container.querySelector('button[aria-label="Toggle authors sidebar"]')!);
+    expect(onToggleAuthors).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitemradio"]')).find((b) =>
+        b.textContent?.includes('On hover'),
+      )!,
+    );
+    expect(onLabelModeChange).toHaveBeenCalledWith('hover');
+
+    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).find((b) =>
+        b.textContent?.includes('Show tags'),
+      )!,
+    );
+    expect(onToggleTags).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).find((b) =>
+        b.textContent?.includes('Minimap'),
+      )!,
+    );
+    expect(onToggleMinimap).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
+    fireEvent.click(
+      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Full screen'))!,
+    );
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    onCloseFilters.mockClear();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCloseFilters).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseDown(document.body);
+    expect(onCloseFilters).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('CommitDrawer', () => {
@@ -493,6 +551,28 @@ describe('CommitDrawer', () => {
     );
     expect(container.querySelector('.drawer')).toBeNull();
   });
+
+  it('copies the commit SHA inline and renders an error state when loading fails', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const { container } = render(
+      <CommitDrawer
+        commit={baseCommit}
+        compare={null}
+        files={null}
+        loading={false}
+        error="Could not read diff"
+        onClose={() => {}}
+        onSelectSha={() => {}}
+        onOpenDiff={() => {}}
+      />,
+    );
+
+    expect(container.querySelector('.drawer-error')?.textContent).toBe('Could not read diff');
+    const copyChip = container.querySelector('.sha-chip') as HTMLButtonElement;
+    fireEvent.click(copyChip);
+    expect(writeText).toHaveBeenCalledWith(baseCommit.sha);
+  });
 });
 
 describe('ContextMenu', () => {
@@ -567,6 +647,41 @@ describe('ContextMenu', () => {
 
     expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('left: 772px');
     expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('top: 468px');
+  });
+
+  it('supports keyboard navigation, disables merge/cherry-pick on detached HEAD and closes on outside click', () => {
+    const onClose = vi.fn();
+    const { container } = renderMenu({ currentBranch: null, onClose });
+
+    const merge = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Merge into current',
+    ) as HTMLButtonElement;
+    const cherryPick = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cherry-pick onto current',
+    ) as HTMLButtonElement;
+    expect(merge.disabled).toBe(true);
+    expect(cherryPick.disabled).toBe(true);
+
+    const enabled = Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'));
+    expect(document.activeElement).toBe(enabled[0]);
+
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(enabled[1]);
+
+    fireEvent.keyDown(window, { key: 'End' });
+    expect(document.activeElement).toBe(enabled[enabled.length - 1]);
+
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(document.activeElement).toBe(enabled[0]);
+
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(enabled[enabled.length - 1]);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseDown(document.body);
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });
 

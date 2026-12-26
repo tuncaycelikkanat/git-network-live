@@ -4,6 +4,7 @@ import {
   EMPTY_TREE,
   blobToBase64,
   clamp,
+  clampViewportToBounds,
   formatDate,
   initials,
   relativeDate,
@@ -75,6 +76,34 @@ describe('utils', () => {
 
   it('exports the well-known empty tree constant', () => {
     expect(EMPTY_TREE).toBe('4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+  });
+
+  it('centers small graphs and strictly clamps large graphs inside viewport bounds', () => {
+    // Small graph fits inside viewport -> centered and locked regardless of pan offset
+    expect(
+      clampViewportToBounds({ x: 9999, y: -9999, k: 1 }, { width: 300, height: 200 }, { width: 800, height: 600 }, 48),
+    ).toEqual({ x: 250, y: 200, k: 1 });
+
+    // Large graph exceeds viewport -> clamped to ±pad margin
+    expect(
+      clampViewportToBounds({ x: 500, y: 500, k: 1 }, { width: 2000, height: 1000 }, { width: 800, height: 600 }, 48),
+    ).toEqual({ x: 48, y: 48, k: 1 });
+    expect(
+      clampViewportToBounds(
+        { x: -5000, y: -5000, k: 1 },
+        { width: 2000, height: 1000 },
+        { width: 800, height: 600 },
+        48,
+      ),
+    ).toEqual({ x: 800 - 2000 - 48, y: 600 - 1000 - 48, k: 1 });
+
+    // Zoom factor is clamped to [0.2, 4]
+    expect(
+      clampViewportToBounds({ x: 0, y: 0, k: 99 }, { width: 100, height: 100 }, { width: 800, height: 600 }, 48).k,
+    ).toBe(4);
+    expect(
+      clampViewportToBounds({ x: 0, y: 0, k: 0.01 }, { width: 100, height: 100 }, { width: 800, height: 600 }, 48).k,
+    ).toBe(0.2);
   });
 });
 

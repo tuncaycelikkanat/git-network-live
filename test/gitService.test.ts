@@ -501,6 +501,105 @@ describe('showFileContent', () => {
     expect(files[0].path).toBe('türkçe dosya.txt');
     expect(await showFileContent(repo, head, files[0].path)).toBe('merhaba dünya\n');
   });
+
+  it('handles -z renames with spaces, quotes and Turkish characters in getCommitFiles and getCompareFiles', async () => {
+    const repo = initRepo();
+    write(repo, 'eski "dosya" adı.txt', 'içerik bir\niçerik iki\n');
+    const base = commit(repo, 'base special filename');
+
+    git(repo, 'mv', 'eski "dosya" adı.txt', 'yeni "dosya" adı.txt');
+    const head = commit(repo, 'rename special filename');
+
+    const files = await getCommitFiles(repo, head);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({
+      status: 'R',
+      oldPath: 'eski "dosya" adı.txt',
+      path: 'yeni "dosya" adı.txt',
+      additions: 0,
+      deletions: 0,
+    });
+
+    const compared = await getCompareFiles(repo, base, head);
+    expect(compared).toEqual(files);
+  });
+
+  it('switches to local branch, remote tracking branch (--track), and detached commit/tag (--detach)', async () => {
+    const remote = mkdtempSync(join(tmpdir(), 'gnl-bare-'));
+    repos.push(remote);
+    git(remote, 'init', '-q', '--bare', '-b', 'main');
+    const repo = initRepo();
+    git(repo, 'remote', 'add', 'origin', remote);
+
+    write(repo, 'a.txt', 'one\n');
+    const base = commit(repo, 'base');
+    git(repo, 'tag', 'v1.0.0');
+    git(repo, 'push', '-q', '-u', 'origin', 'main');
+
+    git(repo, 'checkout', '-q', '-b', 'remote-only', base);
+    write(repo, 'r.txt', 'remote\n');
+    const remoteSha = commit(repo, 'remote commit');
+    git(repo, 'push', '-q', 'origin', 'remote-only');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'branch', '-D', 'remote-only');
+
+    // Local branch switch
+    await checkout(repo, 'main');
+    expect((await getRepoInfo(repo)).branch).toBe('main');
+
+    // Remote tracking branch switch (--track creates local tracking branch)
+    await checkout(repo, 'origin/remote-only');
+    expect((await getRepoInfo(repo)).branch).toBe('remote-only');
+    expect((await getRepoInfo(repo)).headSha).toBe(remoteSha);
+
+    // Detached commit SHA switch
+    await checkout(repo, base);
+    const detachedSha = await getRepoInfo(repo);
+    expect(detachedSha.branch).toBeNull();
+    expect(detachedSha.headSha).toBe(base);
+
+    // Detached tag switch
+    await checkout(repo, 'v1.0.0');
+    const detachedTag = await getRepoInfo(repo);
+    expect(detachedTag.branch).toBeNull();
+    expect(detachedTag.headSha).toBe(base);
+  });
+
+  it('captures committerDate, tree hash, and applies .mailmap via %aN/%aE', async () => {
+    const repo = initRepo();
+    write(repo, '.mailmap', 'Canonical Name <canon@example.com> <alias@example.com>\n');
+    write(repo, 'a.txt', 'hello\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'mailmap commit', '--author', 'Old Alias <alias@example.com>');
+
+    const loaded = await loadCommits(repo, 10);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].authorName).toBe('Canonical Name');
+    expect(loaded[0].authorEmail).toBe('canon@example.com');
+    expect(loaded[0].committerDate).toBeGreaterThan(0);
+    expect(loaded[0].tree).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('ignores inherited GIT_DIR and GIT_WORK_TREE environment variables', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', 'clean\n');
+    const head = commit(repo, 'clean commit');
+
+    const prevDir = process.env.GIT_DIR;
+    const prevTree = process.env.GIT_WORK_TREE;
+    process.env.GIT_DIR = '/nonexistent/git-dir';
+    process.env.GIT_WORK_TREE = '/nonexistent/work-tree';
+    try {
+      const info = await getRepoInfo(repo);
+      expect(info.isRepo).toBe(true);
+      expect(info.headSha).toBe(head);
+    } finally {
+      if (prevDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prevDir;
+      if (prevTree === undefined) delete process.env.GIT_WORK_TREE;
+      else process.env.GIT_WORK_TREE = prevTree;
+    }
+  });
 });
 
 describe('LRUCache', () => {
