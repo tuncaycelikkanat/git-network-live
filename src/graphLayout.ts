@@ -136,7 +136,11 @@ function filterRefs(commit: LayoutCommit, options: LayoutOptions): string[] {
       refs.filter((name) => {
         const kind = commit.refKinds?.[name];
         if (!showRemote && kind === 'remote') return false;
-        if (dedupe && kind === 'remote' && localRefs.size > 0) return false;
+        if (dedupe && kind === 'remote' && localRefs.size > 0) {
+          const slash = name.indexOf('/');
+          const shortName = slash === -1 ? name : name.slice(slash + 1);
+          if (localRefs.has(shortName)) return false;
+        }
         return true;
       }),
     ),

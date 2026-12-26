@@ -44,6 +44,8 @@ let watchers: vscode.FileSystemWatcher[] = [];
 let refreshTimer: NodeJS.Timeout | null = null;
 let autoFetchTimer: NodeJS.Timeout | null = null;
 let busy = false;
+let pendingRefresh = false;
+let autoFetchBackoffMs = 0;
 
 function readSettings(): ExtensionSettings {
   const config = vscode.workspace.getConfiguration('gitNetworkLive');
@@ -332,7 +334,12 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
 }
 
 async function refresh(silent: boolean): Promise<void> {
-  if (!panelState || busy) return;
+  if (!panelState) return;
+  if (busy) {
+    // Coalesce concurrent refreshes so updates arriving while busy are never dropped (B11).
+    pendingRefresh = true;
+    return;
+  }
   busy = true;
   try {
     const data = await loadRepoData(
@@ -349,6 +356,10 @@ async function refresh(silent: boolean): Promise<void> {
     }
   } finally {
     busy = false;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      void refresh(true);
+    }
   }
 }
 
@@ -367,10 +378,12 @@ async function loadMore(): Promise<void> {
   }
 }
 
-async function doFetch(showInfo: boolean): Promise<void> {
-  if (!panelState) return;
+async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
+  if (!panelState || busy) return;
+  busy = true;
   try {
     await fetchAll(panelState.repoRoot);
+    autoFetchBackoffMs = 0;
     const data = await loadRepoData(
       panelState.repoRoot,
       Math.max(settings.initialCommits, panelState.loadedCommits),
@@ -383,8 +396,22 @@ async function doFetch(showInfo: boolean): Promise<void> {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    panel?.webview.postMessage({ type: 'toast', message: `Fetch failed: ${message}`, level: 'error' });
-    vscode.window.showErrorMessage(`Git Network Live: ${message}`);
+    if (isAuto) {
+      // Auto-fetch stays silent when offline and backs off exponentially (B12).
+      const baseMs = Math.max(30_000, settings.autoFetchIntervalSeconds * 1000);
+      autoFetchBackoffMs = Math.min(autoFetchBackoffMs ? autoFetchBackoffMs * 2 : baseMs * 2, 15 * 60_000);
+      output.appendLine(`Auto-fetch failed (offline/backoff ${Math.round(autoFetchBackoffMs / 1000)}s): ${message}`);
+      scheduleNextAutoFetch(autoFetchBackoffMs);
+    } else {
+      panel?.webview.postMessage({ type: 'toast', message: `Fetch failed: ${message}`, level: 'error' });
+      vscode.window.showErrorMessage(`Git Network Live: ${message}`);
+    }
+  } finally {
+    busy = false;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      void refresh(true);
+    }
   }
 }
 
@@ -423,11 +450,12 @@ async function sendCompareFiles(a: string, b: string): Promise<void> {
   }
 }
 
-async function openDiff(a: string, b: string, path: string, title: string): Promise<void> {
+async function openDiff(a: string, b: string, path: string, title: string, oldPath?: string): Promise<void> {
   if (!panelState) return;
   diffProvider.setRepoRoot(panelState.repoRoot);
+  const leftPath = oldPath ?? path;
   const left = vscode.Uri.parse(
-    `${DIFF_SCHEME}://left?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(path)}`,
+    `${DIFF_SCHEME}://left?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(leftPath)}`,
   );
   const right = vscode.Uri.parse(
     `${DIFF_SCHEME}://right?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(path)}`,
@@ -494,7 +522,7 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
       await sendCompareFiles(message.a, message.b);
       return;
     case 'openDiff':
-      await openDiff(message.a, message.b, message.path, message.title);
+      await openDiff(message.a, message.b, message.path, message.title, message.oldPath);
       return;
     case 'checkout':
       await runWrite(
@@ -504,14 +532,26 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
         'checkout complete',
       );
       return;
-    case 'createBranch':
+    case 'createBranch': {
+      // VS Code webviews do not support window.prompt(); ask on the host instead (B2).
+      const name =
+        message.name?.trim() ||
+        (
+          await vscode.window.showInputBox({
+            prompt: `New branch name at ${message.startSha.slice(0, 10)}`,
+            value: `feature/${message.startSha.slice(0, 7)}`,
+            ignoreFocusOut: true,
+          })
+        )?.trim();
+      if (!name) return;
       await runWrite(
-        `Create branch "${message.name}"?`,
-        `Create branch "${message.name}" at ${message.startSha.slice(0, 10)} in ${panelState!.repoName}.`,
-        () => createBranch(panelState!.repoRoot, message.name, message.startSha),
+        `Create branch "${name}"?`,
+        `Create branch "${name}" at ${message.startSha.slice(0, 10)} in ${panelState!.repoName}.`,
+        () => createBranch(panelState!.repoRoot, name, message.startSha),
         'branch created',
       );
       return;
+    }
     case 'merge':
       await runWrite(
         `Merge ${message.branch} into the current branch?`,
@@ -580,14 +620,26 @@ function scheduleRefresh(): void {
   }, DEBOUNCE_MS);
 }
 
-function startAutoFetch(): void {
+function scheduleNextAutoFetch(delayMs: number): void {
   stopAutoFetch();
   if (settings.autoFetchIntervalSeconds <= 0) return;
-  autoFetchTimer = setInterval(() => void doFetch(false), settings.autoFetchIntervalSeconds * 1000);
+  autoFetchTimer = setTimeout(() => {
+    autoFetchTimer = null;
+    void doFetch(false, true).finally(() => {
+      if (settings.autoFetchIntervalSeconds > 0 && !autoFetchTimer) {
+        scheduleNextAutoFetch(autoFetchBackoffMs || settings.autoFetchIntervalSeconds * 1000);
+      }
+    });
+  }, delayMs);
+}
+
+function startAutoFetch(): void {
+  autoFetchBackoffMs = 0;
+  scheduleNextAutoFetch(settings.autoFetchIntervalSeconds * 1000);
 }
 
 function stopAutoFetch(): void {
-  if (autoFetchTimer) clearInterval(autoFetchTimer);
+  if (autoFetchTimer) clearTimeout(autoFetchTimer);
   autoFetchTimer = null;
 }
 
