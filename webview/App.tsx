@@ -299,7 +299,7 @@ export function App() {
     let lastScreenX = -Infinity;
     for (const node of nodes) {
       const screenX = node.x * viewport.k + viewport.x;
-      if (screenX < 10 || screenX > canvasSize.width - 70) continue;
+      if (screenX < 68 || screenX > canvasSize.width - 70) continue;
       if (screenX - lastScreenX < minSpacingPx) continue;
       ticks.push({ sha: node.sha, x: screenX, label: formatDate(node.date) });
       lastScreenX = screenX;
