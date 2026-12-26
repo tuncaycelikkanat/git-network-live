@@ -1,0 +1,147 @@
+{
+  "name": "git-network-live",
+  "displayName": "Git Network Live",
+  "description": "Real-time, multi-author swimlane network graph for any local Git repository.",
+  "version": "1.0.21",
+  "publisher": "tuncay",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onCommand:gitNetworkLive.open",
+    "onCommand:gitNetworkLive.fetchAll",
+    "onCommand:gitNetworkLive.refresh",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "gitNetworkLive.open",
+        "title": "Git Network Live: Open Network Graph",
+        "category": "Git Network Live"
+      },
+      {
+        "command": "gitNetworkLive.fetchAll",
+        "title": "Git Network Live: Fetch All & Prune",
+        "category": "Git Network Live"
+      },
+      {
+        "command": "gitNetworkLive.refresh",
+        "title": "Git Network Live: Refresh",
+        "category": "Git Network Live"
+      },
+      {
+        "command": "gitNetworkLive.reload",
+        "title": "Git Network Live: Reload Webview",
+        "category": "Git Network Live"
+      }
+    ],
+    "menus": {
+      "scm/title": [
+        {
+          "command": "gitNetworkLive.open",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Git Network Live",
+      "properties": {
+        "gitNetworkLive.initialCommits": {
+          "type": "number",
+          "default": 250,
+          "minimum": 1,
+          "description": "Number of commits loaded when the network graph first opens."
+        },
+        "gitNetworkLive.loadMoreStep": {
+          "type": "number",
+          "default": 250,
+          "minimum": 1,
+          "description": "Number of commits loaded by each 'Load more' action."
+        },
+        "gitNetworkLive.autoFetchIntervalSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 0,
+          "description": "Automatic git fetch interval in seconds. 0 disables automatic fetching."
+        },
+        "gitNetworkLive.showRemoteRefs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show remote-tracking branches and tags."
+        },
+        "gitNetworkLive.dedupeTrackingRefs": {
+          "type": "boolean",
+          "default": true,
+          "description": "Merge local branches and their origin/* counterparts into one badge."
+        },
+        "gitNetworkLive.autoOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the network graph automatically when the workspace contains a Git repository."
+        },
+        "gitNetworkLive.theme": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "github-dark",
+            "github-light"
+          ],
+          "default": "auto",
+          "description": "Color theme for the network graph."
+        },
+        "gitNetworkLive.authorColors": {
+          "type": "object",
+          "default": {},
+          "description": "Per-author hex colors. Keys are email addresses or folded author names.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "gitNetworkLive.authorAliases": {
+          "type": "object",
+          "default": {},
+          "description": "Merge author identities. Keys are email addresses or folded names; values are canonical names.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "package": "npm run build && npx @vscode/vsce package --allow-missing-repository"
+  },
+  "dependencies": {
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "@playwright/test": "^1.66.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/preact": "^3.2.6",
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.85.0",
+    "@vitest/coverage-v8": "^3.2.7",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "eslint": "^9.17.0",
+    "jsdom": "^31.3.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.1",
+    "vitest": "^3.0.5"
+  }
+}

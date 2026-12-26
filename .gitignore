@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+out/
+webview/dist/
+
+# Test coverage
+coverage/
+
+# Packaged extensions
+*.vsix
+
+# Logs & OS noise
+*.log
+.DS_Store
+Thumbs.db

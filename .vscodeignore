@@ -1,0 +1,19 @@
+# Dependencies and VCS metadata
+node_modules/
+coverage/
+.git/
+
+# Source is bundled into out/ and webview/dist/ for the packaged extension
+src/
+test/
+webview/index.tsx
+webview/App.tsx
+webview/NetworkCanvas.tsx
+webview/utils.ts
+webview/components/
+webview/export.ts
+webview/styles.css
+scripts/
+
+*.log
+*.vsix

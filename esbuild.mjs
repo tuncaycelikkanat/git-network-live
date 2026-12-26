@@ -1,0 +1,57 @@
+import { rmSync } from 'fs';
+import * as esbuild from 'esbuild';
+
+const watch = process.argv.includes('--watch');
+const common = {
+  bundle: true,
+  minify: !watch,
+  sourcemap: watch,
+  logLevel: 'info',
+  target: 'es2022',
+};
+
+const extensionConfig = {
+  ...common,
+  entryPoints: ['src/extension.ts'],
+  outfile: 'out/extension.js',
+  platform: 'node',
+  format: 'cjs',
+  external: ['vscode'],
+};
+
+const webviewConfig = {
+  ...common,
+  entryPoints: ['webview/index.tsx'],
+  outfile: 'webview/dist/webview.js',
+  format: 'iife',
+  jsx: 'automatic',
+  jsxImportSource: 'preact',
+  define: {
+    'process.env.NODE_ENV': '"production"',
+  },
+};
+
+async function run() {
+  if (!watch) {
+    for (const file of ['out/extension.js.map', 'webview/dist/webview.js.map', 'webview/dist/webview.css.map']) {
+      rmSync(file, { force: true });
+    }
+  }
+
+  if (watch) {
+    const extensionCtx = await esbuild.context(extensionConfig);
+    const webviewCtx = await esbuild.context(webviewConfig);
+    await Promise.all([extensionCtx.watch(), webviewCtx.watch()]);
+    console.log('watching for changes...');
+    return;
+  }
+
+  await esbuild.build(extensionConfig);
+  await esbuild.build(webviewConfig);
+  console.log('built out/extension.js and webview/dist/webview.js');
+}
+
+run().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
