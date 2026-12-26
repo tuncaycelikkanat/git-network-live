@@ -72,7 +72,7 @@ describe('App integration', () => {
       appended: true,
     });
 
-    await waitFor(() => expect(document.querySelector('.canvas-footer')?.textContent).toContain('40/40'));
+    await waitFor(() => expect(document.querySelector('.minimap-meta')?.textContent).toContain('40/40'));
     expect(ownerCounts().reduce((sum, count) => sum + count, 0)).toBe(40);
     expect(new Set(nodes().map((node) => node.getAttribute('data-node'))).size).toBe(nodes().length);
   });
@@ -424,6 +424,6 @@ describe('App integration', () => {
       viewState: { scrollTop: 0, scrollLeft: 0, zoom: 1, selectedSha: null, compareA: null, compareB: null },
     });
     await waitFor(() => expect(document.querySelector('.canvas-empty')).not.toBeNull());
-    expect(document.querySelector('.canvas-footer')?.textContent).toContain('0/0');
+    expect(document.querySelector('.minimap-meta')?.textContent).toContain('0/0');
   });
 });
