@@ -19,6 +19,17 @@ const extensionConfig = {
   external: ['vscode'],
 };
 
+const cliConfig = {
+  ...common,
+  entryPoints: ['src/cli.ts'],
+  outfile: 'out/cli.js',
+  platform: 'node',
+  format: 'cjs',
+  banner: {
+    js: '#!/usr/bin/env node',
+  },
+};
+
 const webviewConfig = {
   ...common,
   entryPoints: ['webview/index.tsx'],
@@ -33,22 +44,29 @@ const webviewConfig = {
 
 async function run() {
   if (!watch) {
-    for (const file of ['out/extension.js.map', 'webview/dist/webview.js.map', 'webview/dist/webview.css.map']) {
+    for (const file of [
+      'out/extension.js.map',
+      'out/cli.js.map',
+      'webview/dist/webview.js.map',
+      'webview/dist/webview.css.map',
+    ]) {
       rmSync(file, { force: true });
     }
   }
 
   if (watch) {
     const extensionCtx = await esbuild.context(extensionConfig);
+    const cliCtx = await esbuild.context(cliConfig);
     const webviewCtx = await esbuild.context(webviewConfig);
-    await Promise.all([extensionCtx.watch(), webviewCtx.watch()]);
+    await Promise.all([extensionCtx.watch(), cliCtx.watch(), webviewCtx.watch()]);
     console.log('watching for changes...');
     return;
   }
 
   await esbuild.build(extensionConfig);
+  await esbuild.build(cliConfig);
   await esbuild.build(webviewConfig);
-  console.log('built out/extension.js and webview/dist/webview.js');
+  console.log('built out/extension.js, out/cli.js and webview/dist/webview.js');
 }
 
 run().catch((error) => {
