@@ -24,6 +24,7 @@ export function createGraphPanel(
   onMessage: (message: WebviewToHost) => void,
   cacheVersion = '',
 ): vscode.WebviewPanel {
+  const distRoot = vscode.Uri.joinPath(extensionUri, 'webview', 'dist');
   const panel = vscode.window.createWebviewPanel(
     'gitNetworkLive.graph',
     title,
@@ -34,15 +35,22 @@ export function createGraphPanel(
     {
       enableScripts: true,
       retainContextWhenHidden: true,
-      localResourceRoots: [extensionUri],
+      localResourceRoots: [distRoot],
     },
   );
 
   const nonce = createNonce();
-  const scriptUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'webview', 'dist', 'webview.js'));
-  const styleUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'webview', 'dist', 'webview.css'));
+  const scriptUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(distRoot, 'webview.js'));
+  const styleUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(distRoot, 'webview.css'));
 
-  panel.webview.html = getWebviewHtml(styleUri, scriptUri, nonce, cacheVersion, loadInlineCss(extensionUri));
+  panel.webview.html = getWebviewHtml(
+    styleUri,
+    scriptUri,
+    nonce,
+    cacheVersion,
+    loadInlineCss(extensionUri),
+    panel.webview.cspSource,
+  );
   panel.webview.onDidReceiveMessage(onMessage);
 
   return panel;
@@ -61,6 +69,7 @@ export function getWebviewHtml(
   nonce: string,
   cacheVersion = '',
   inlineCss = '',
+  cspSource = "'self'",
 ): string {
   const style = withCache(styleUri, cacheVersion);
   const script = withCache(scriptUri, cacheVersion);
@@ -69,7 +78,7 @@ export function getWebviewHtml(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${cspSource} 'unsafe-inline'; img-src ${cspSource} data: blob:; font-src ${cspSource} data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <style>
     html, body, #root { height: 100% !important; }
     body { margin: 0 !important; overflow: hidden !important; }
@@ -80,8 +89,7 @@ export function getWebviewHtml(
     .canvas-viewport { position: absolute !important; inset: 0 !important; overflow: hidden !important; }
     .network-svg { display: block !important; }
   </style>
-  <link rel="stylesheet" href="${style}" />
-  ${inlineCss ? `<style>\n${inlineCss}\n  </style>` : ''}
+  ${inlineCss ? `<style>\n${inlineCss}\n  </style>` : `<link rel="stylesheet" href="${style}" />`}
   <title>Git Network</title>
 </head>
 <body>

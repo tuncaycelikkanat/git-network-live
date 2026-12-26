@@ -250,6 +250,21 @@ describe('authorNormalizer', () => {
     expect(kerem.name).toBe('Kerem Acar');
     expect(kerem.commitCount).toBe(2);
   });
+
+  it('ignores invalid authorColors (prevents SVG attribute injection) and prototype property names', () => {
+    const registry = new AuthorRegistry({
+      authorColors: { 'evil@example.com': '#fff" onload="alert(1)' },
+    });
+    const evil = registry.resolve('Evil', 'evil@example.com');
+    expect(evil.color).toMatch(/^#[0-9a-f]{6}$/i);
+
+    const proto1 = registry.resolve('constructor', 'constructor@example.com');
+    const proto2 = registry.resolve('toString', 'tostring@example.com');
+    expect(proto1.name).toBe('constructor');
+    expect(proto1.color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(proto2.name).toBe('toString');
+    expect(proto2.color).toMatch(/^#[0-9a-f]{6}$/i);
+  });
 });
 
 function hashKey(value: string): number {

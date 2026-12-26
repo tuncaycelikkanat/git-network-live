@@ -68,7 +68,7 @@ describe('createNonce / getWebviewHtml / createGraphPanel', () => {
     const jsUri = { toString: () => 'file:///ext/webview/dist/webview.js' } as never;
     const html = getWebviewHtml(styleUri, jsUri, nonce);
 
-    expect(html).toContain(`script-src 'nonce-${nonce}' 'self'`);
+    expect(html).toContain(`script-src 'nonce-${nonce}';`);
     expect(html).toContain(`nonce="${nonce}"`);
     expect(html).toContain('src="file:///ext/webview/dist/webview.js"');
     expect(html).toContain('href="file:///ext/webview/dist/webview.css"');

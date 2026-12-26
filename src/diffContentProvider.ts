@@ -18,6 +18,9 @@ export class DiffContentProvider implements vscode.TextDocumentContentProvider {
   async provideTextDocumentContent(uri: vscode.Uri, _token: vscode.CancellationToken): Promise<string> {
     if (!this.repoRoot) return '';
     const params = new URLSearchParams(uri.query);
+    const repo = params.get('repo');
+    // Prevent stale diff tabs from reading files out of a newly opened repository.
+    if (repo && repo !== this.repoRoot) return '';
     const side = params.get('side') ?? (uri.authority === 'right' ? 'right' : 'left');
     const revision = side === 'left' ? (params.get('a') ?? '') : (params.get('b') ?? '');
     const path = params.get('path') ?? '';

@@ -112,16 +112,33 @@ function nameQualityScore(value: string): number {
   return score;
 }
 
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+export function isValidHexColor(value: string): boolean {
+  return HEX_COLOR_RE.test(value.trim());
+}
+
 export class AuthorRegistry {
   private readonly identities = new Map<string, AuthorIdentity>();
   private readonly byEmail = new Map<string, string>();
   private readonly byLoose = new Map<string, string>();
-  private readonly aliases: Record<string, string>;
-  private readonly colors: Record<string, string>;
+  private readonly aliases = new Map<string, string>();
+  private readonly colors = new Map<string, string>();
 
   constructor(options: AuthorRegistryOptions = {}) {
-    this.aliases = options.authorAliases ?? {};
-    this.colors = options.authorColors ?? {};
+    for (const [k, v] of Object.entries(options.authorAliases ?? {})) {
+      if (typeof v === 'string' && v.trim()) {
+        this.aliases.set(k.trim().toLowerCase(), v.trim());
+        this.aliases.set(normalizeName(k), v.trim());
+      }
+    }
+    for (const [k, v] of Object.entries(options.authorColors ?? {})) {
+      if (typeof v === 'string' && isValidHexColor(v)) {
+        const clean = v.trim();
+        this.colors.set(k.trim().toLowerCase(), clean);
+        this.colors.set(normalizeName(k), clean);
+      }
+    }
   }
 
   resolve(rawName: string, rawEmail: string): AuthorIdentity {
@@ -208,19 +225,16 @@ export class AuthorRegistry {
   }
 
   private lookupAlias(foldedEmail: string, foldedName: string): string | null {
-    const direct = this.aliases[foldedEmail] ?? this.aliases[foldedName];
-    if (direct) return direct;
-    // Aliases may be keyed by the raw (non-folded) display name.
-    for (const [key, value] of Object.entries(this.aliases)) {
-      if (key.trim().toLowerCase() === foldedEmail || normalizeName(key) === foldedName) return value;
-    }
-    return null;
+    return this.aliases.get(foldedEmail) ?? this.aliases.get(foldedName) ?? null;
   }
 
   private colorsFor(id: string, email: string, foldedName: string) {
     const override =
-      this.colors[email.toLowerCase()] ?? this.colors[foldedName] ?? this.colors[foldTurkish(foldedName)] ?? '';
-    if (!override) return null;
+      this.colors.get(email.toLowerCase()) ??
+      this.colors.get(foldedName) ??
+      this.colors.get(foldTurkish(foldedName)) ??
+      '';
+    if (!override || !isValidHexColor(override)) return null;
     const light = DARK_TO_LIGHT[override] ?? AUTHOR_COLORS_LIGHT[hashString(id) % AUTHOR_COLORS_LIGHT.length];
     return { color: override, colorLight: light };
   }

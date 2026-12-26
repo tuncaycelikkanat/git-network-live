@@ -48,6 +48,18 @@ let pendingRefresh = false;
 let pendingLoadMore = false;
 let pendingFetch = false;
 let autoFetchBackoffMs = 0;
+let sessionGen = 0;
+let disposed = false;
+const MAX_EXPORT_BASE64_BYTES = 20 * 1024 * 1024;
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+function sanitizeLabel(value: string): string {
+  return (value ?? '').replace(/[\r\n\t]+/g, ' ').slice(0, 160);
+}
 
 function readSettings(): ExtensionSettings {
   const config = vscode.workspace.getConfiguration('gitNetworkLive');
@@ -61,9 +73,13 @@ function readSettings(): ExtensionSettings {
           ? 'light'
           : 'dark';
   return {
-    initialCommits: config.get<number>('initialCommits', 250),
-    loadMoreStep: config.get<number>('loadMoreStep', 250),
-    autoFetchIntervalSeconds: config.get<number>('autoFetchIntervalSeconds', 120),
+    initialCommits: clampInt(config.get<number>('initialCommits', 250), 1, 5000, 250),
+    loadMoreStep: clampInt(config.get<number>('loadMoreStep', 250), 1, 5000, 250),
+    autoFetchIntervalSeconds:
+      Number.isFinite(config.get<number>('autoFetchIntervalSeconds', 120)) &&
+      config.get<number>('autoFetchIntervalSeconds', 120) > 0
+        ? Math.max(10, Math.trunc(config.get<number>('autoFetchIntervalSeconds', 120)))
+        : 0,
     showRemoteRefs: config.get<boolean>('showRemoteRefs', true),
     dedupeTrackingRefs: config.get<boolean>('dedupeTrackingRefs', true),
     autoOpen: config.get<boolean>('autoOpen', true),
@@ -182,8 +198,13 @@ async function maybeAutoOpen(): Promise<void> {
 }
 
 export function deactivate(): void {
+  disposed = true;
+  sessionGen += 1;
+  stopRefreshTimer();
   stopWatchers();
   stopAutoFetch();
+  fileCache.clear();
+  compareCache.clear();
   panel?.dispose();
   panel = null;
   panelState = null;
@@ -468,15 +489,16 @@ async function sendCompareFiles(a: string, b: string): Promise<void> {
   }
 }
 
-async function openDiff(a: string, b: string, path: string, title: string, oldPath?: string): Promise<void> {
+async function openDiff(a: string, b: string, filePath: string, title: string, oldPath?: string): Promise<void> {
   if (!panelState) return;
   diffProvider.setRepoRoot(panelState.repoRoot);
-  const leftPath = oldPath ?? path;
+  const leftPath = oldPath ?? filePath;
+  const repoParam = encodeURIComponent(panelState.repoRoot);
   const left = vscode.Uri.parse(
-    `${DIFF_SCHEME}://left?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(leftPath)}`,
+    `${DIFF_SCHEME}://left?repo=${repoParam}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(leftPath)}`,
   );
   const right = vscode.Uri.parse(
-    `${DIFF_SCHEME}://right?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(path)}`,
+    `${DIFF_SCHEME}://right?repo=${repoParam}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(filePath)}`,
   );
   try {
     await vscode.commands.executeCommand('vscode.diff', left, right, title, {
@@ -542,14 +564,16 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
     case 'openDiff':
       await openDiff(message.a, message.b, message.path, message.title, message.oldPath);
       return;
-    case 'checkout':
+    case 'checkout': {
+      const refLabel = sanitizeLabel(message.ref);
       await runWrite(
-        `Checkout ${message.ref}?`,
-        `Checkout ${message.ref} in ${panelState.repoName}? This changes HEAD and the working tree.`,
+        `Checkout ${refLabel}?`,
+        `Checkout ${refLabel} in ${sanitizeLabel(panelState.repoName)}? This changes HEAD and the working tree.`,
         () => checkout(panelState!.repoRoot, message.ref),
         'checkout complete',
       );
       return;
+    }
     case 'createBranch': {
       // VS Code webviews do not support window.prompt(); ask on the host instead (B2).
       const name =
@@ -596,8 +620,15 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
 }
 
 async function saveExport(filename: string, data: string, kind: string, extensions: string[]): Promise<void> {
+  if (typeof data !== 'string' || data.length > MAX_EXPORT_BASE64_BYTES) {
+    panel?.webview.postMessage({ type: 'exportError', message: 'Export failed: file is too large.' });
+    return;
+  }
+  const ext = extensions[0] ?? 'svg';
+  const base = path.basename(filename || `git-network-export.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_');
+  const safeName = base && base !== '.' && base !== '..' ? base : `git-network-export.${ext}`;
   const saved = await vscode.window.showSaveDialog({
-    defaultUri: vscode.Uri.file(path.join(tmpdir(), filename)),
+    defaultUri: vscode.Uri.file(path.join(tmpdir(), safeName)),
     filters: { [kind]: extensions },
   });
   if (!saved) {
@@ -610,6 +641,13 @@ async function saveExport(filename: string, data: string, kind: string, extensio
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     panel?.webview.postMessage({ type: 'exportError', message: `Export failed: ${message}` });
+  }
+}
+
+function stopRefreshTimer(): void {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
   }
 }
 
@@ -640,15 +678,25 @@ function scheduleRefresh(): void {
 
 function scheduleNextAutoFetch(delayMs: number): void {
   stopAutoFetch();
-  if (settings.autoFetchIntervalSeconds <= 0) return;
+  if (disposed || !panel || !panelState || settings.autoFetchIntervalSeconds <= 0) return;
+  const safeDelay = Math.max(10_000, Number.isFinite(delayMs) ? delayMs : settings.autoFetchIntervalSeconds * 1000);
+  const gen = sessionGen;
   autoFetchTimer = setTimeout(() => {
     autoFetchTimer = null;
+    if (disposed || gen !== sessionGen || !panel || !panelState) return;
     void doFetch(false, true).finally(() => {
-      if (settings.autoFetchIntervalSeconds > 0 && !autoFetchTimer) {
+      if (
+        !disposed &&
+        gen === sessionGen &&
+        panel &&
+        panelState &&
+        settings.autoFetchIntervalSeconds > 0 &&
+        !autoFetchTimer
+      ) {
         scheduleNextAutoFetch(autoFetchBackoffMs || settings.autoFetchIntervalSeconds * 1000);
       }
     });
-  }, delayMs);
+  }, safeDelay);
 }
 
 function startAutoFetch(): void {
