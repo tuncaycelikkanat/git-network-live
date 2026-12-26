@@ -459,4 +459,32 @@ describe('graphLayout', () => {
     expect(mergeIn.path).toContain(`L ${mergeNode.x - 5.5} `);
     expect(forkOut.path.startsWith(`M ${mergeNode.x + 5.5} `)).toBe(true);
   });
+
+  it('keeps newer same-second commit bursts strictly to the right of older bursts', () => {
+    const t1 = 1_798_284_543_000;
+    const t2 = 1_798_286_344_000;
+    const a1 = base({ sha: '3000000000000000000000000000000000000001', date: t1 });
+    const a2 = base({ sha: '3000000000000000000000000000000000000002', parents: [a1.sha], date: t1 });
+    const a3 = base({ sha: '3000000000000000000000000000000000000003', parents: [a2.sha], date: t1 });
+    const a4 = base({
+      sha: '3000000000000000000000000000000000000004',
+      parents: [a3.sha],
+      date: t1,
+      refs: ['v1.0.21'],
+      refKinds: { 'v1.0.21': 'tag' },
+    });
+
+    const b1 = base({ sha: '3000000000000000000000000000000000000005', parents: [a4.sha], date: t2 });
+    const b2 = base({
+      sha: '3000000000000000000000000000000000000006',
+      parents: [b1.sha],
+      date: t2,
+      refs: ['main', 'v1.0.23'],
+      refKinds: { main: 'local', 'v1.0.23': 'tag' },
+    });
+
+    const layout = buildGraphLayout([b2, b1, a4, a3, a2, a1], { layoutMode: 'branch' });
+    expect(layout.nodes.get(b1.sha)!.x).toBeGreaterThan(layout.nodes.get(a4.sha)!.x);
+    expect(layout.nodes.get(b2.sha)!.x).toBeGreaterThan(layout.nodes.get(b1.sha)!.x);
+  });
 });
