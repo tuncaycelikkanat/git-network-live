@@ -1,0 +1,579 @@
+export type LayoutMode = 'branch' | 'author';
+
+export interface LayoutCommit {
+  sha: string;
+  parents: string[];
+  authorKey: string;
+  authorName: string;
+  authorColor: string;
+  authorColorLight: string;
+  date: number;
+  subject: string;
+  refs: string[];
+  refKinds?: Record<string, 'local' | 'remote' | 'tag'>;
+  isMerge?: boolean;
+}
+
+export interface LayoutOptions {
+  layoutMode?: LayoutMode;
+  showRemoteRefs?: boolean;
+  dedupeTrackingRefs?: boolean;
+  minSlotPx?: number;
+  pxPerSecond?: number;
+  maxGapSeconds?: number;
+  laneHeight?: number;
+  railHeight?: number;
+}
+
+export interface LayoutLane {
+  key: string;
+  name: string;
+  color: string;
+  colorLight: string;
+  index: number;
+  commitCount: number;
+  /** Y center of this lane (useful when author lanes vary in height due to sub-lanes). */
+  yStart?: number;
+  height?: number;
+}
+
+export interface LayoutRail {
+  index: number;
+  color: string;
+  colorLight: string;
+  y: number;
+  label?: string;
+}
+
+export interface LayoutNode {
+  sha: string;
+  x: number;
+  y: number;
+  laneIndex: number;
+  laneKey: string;
+  railIndex: number;
+  authorName: string;
+  refs: string[];
+  isMerge: boolean;
+  /** Author deterministic color (dark mode). */
+  color: string;
+  /** Author deterministic color (light mode). */
+  colorLight: string;
+  /** Branch rail color (dark mode). */
+  railColor: string;
+  /** Branch rail color (light mode). */
+  railColorLight: string;
+  date: number;
+  subject: string;
+}
+
+export interface LayoutEdge {
+  /** Source commit SHA (parent, older, left). */
+  from: string;
+  /** Target commit SHA (child, newer, right). */
+  to: string;
+  path: string;
+  /** Branch rail color (dark mode). */
+  color: string;
+  /** Branch rail color (light mode). */
+  colorLight: string;
+  kind: 'straight' | 'fork' | 'merge';
+}
+
+export interface GraphLayout {
+  mode: LayoutMode;
+  lanes: LayoutLane[];
+  rails: LayoutRail[];
+  nodes: Map<string, LayoutNode>;
+  edges: LayoutEdge[];
+  width: number;
+  height: number;
+  laneHeight: number;
+  minX: number;
+  maxX: number;
+  timeMin: number;
+  timeMax: number;
+  compressedGapCount: number;
+}
+
+const DEFAULT_MIN_SLOT = 34;
+const DEFAULT_PX_PER_SECOND = 0.011;
+const DEFAULT_MAX_GAP_SECONDS = 3600;
+const DEFAULT_LANE_HEIGHT = 64;
+const DEFAULT_RAIL_HEIGHT = 56;
+
+export const BRANCH_COLORS_DARK = [
+  '#e6edf3', // main / master (crisp GitHub white)
+  '#58a6ff', // blue
+  '#3fb950', // develop / green
+  '#bc8cff', // purple
+  '#d29922', // yellow / amber
+  '#f778ba', // pink
+  '#39c5cf', // cyan
+  '#ff7b72', // coral
+];
+
+export const BRANCH_COLORS_LIGHT = [
+  '#24292f', // main / master (dark charcoal)
+  '#0969da', // blue
+  '#1a7f37', // develop / green
+  '#8250df', // purple
+  '#9a6700', // amber
+  '#bf3989', // pink
+  '#096c74', // cyan
+  '#cf222e', // red
+];
+
+function filterRefs(commit: LayoutCommit, options: LayoutOptions): string[] {
+  const showRemote = options.showRemoteRefs !== false;
+  const dedupe = options.dedupeTrackingRefs !== false;
+  const refs = commit.refs ?? [];
+  if (showRemote && !dedupe) return Array.from(new Set(refs));
+  const localRefs = new Set(refs.filter((name) => commit.refKinds?.[name] === 'local'));
+  return Array.from(
+    new Set(
+      refs.filter((name) => {
+        const kind = commit.refKinds?.[name];
+        if (!showRemote && kind === 'remote') return false;
+        if (dedupe && kind === 'remote' && localRefs.size > 0) return false;
+        return true;
+      }),
+    ),
+  );
+}
+
+function refPriority(refs?: string[]): number {
+  if (!refs || refs.length === 0) return 3;
+  const lower = refs.map((r) => r.toLowerCase());
+  if (lower.some((r) => r === 'main' || r === 'master' || r === 'origin/main' || r === 'origin/master')) return 0;
+  if (lower.some((r) => r === 'develop' || r === 'dev' || r === 'origin/develop' || r === 'origin/dev')) return 1;
+  return 2;
+}
+
+function primaryRefLabel(refs?: string[]): string | undefined {
+  if (!refs || refs.length === 0) return undefined;
+  return refs.find((r) => /^(main|master)$/i.test(r)) ?? refs.find((r) => /^(develop|dev)$/i.test(r)) ?? refs[0];
+}
+
+interface BranchAssignment {
+  railBySha: Map<string, number>;
+  chainBySha: Map<string, number>;
+  railColorBySha: Map<string, { dark: string; light: string }>;
+  railLabels: Map<number, string>;
+  railCount: number;
+}
+
+/**
+ * Assigns commits to compact horizontal branch rails (GitHub Network Graph style).
+ * Priority tips (`main`/`master`, `develop`, other refs) walk their first-parent
+ * chain first so primary branches stay flat and straight.
+ */
+function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>): BranchAssignment {
+  const bySha = new Map(commits.map((c) => [c.sha, c]));
+  const hasChild = new Set<string>();
+  for (const commit of commits) {
+    for (const p of commit.parents) {
+      if (bySha.has(p)) hasChild.add(p);
+    }
+  }
+
+  // Candidate starting nodes: priority refs first, then unreferenced tips, newest first.
+  const starts = [...commits].sort((a, b) => {
+    const pa = refPriority(a.refs);
+    const pb = refPriority(b.refs);
+    if (pa !== pb) return pa - pb;
+    const tipA = hasChild.has(a.sha) ? 1 : 0;
+    const tipB = hasChild.has(b.sha) ? 1 : 0;
+    if (tipA !== tipB) return tipA - tipB;
+    return b.date - a.date || a.sha.localeCompare(b.sha);
+  });
+
+  const chainBySha = new Map<string, number>();
+  const chains: Array<{
+    id: number;
+    shas: string[];
+    minX: number;
+    maxX: number;
+    priority: number;
+    label?: string;
+  }> = [];
+
+  for (const start of starts) {
+    if (chainBySha.has(start.sha)) continue;
+    const id = chains.length;
+    const shas: string[] = [];
+    let current: LayoutCommit | undefined = start;
+    while (current && !chainBySha.has(current.sha)) {
+      chainBySha.set(current.sha, id);
+      shas.push(current.sha);
+      const firstParentSha: string | undefined = current.parents[0];
+      current = firstParentSha ? bySha.get(firstParentSha) : undefined;
+    }
+    const xs = shas.map((sha) => xBySha.get(sha) ?? 0);
+    chains.push({
+      id,
+      shas,
+      minX: Math.min(...xs),
+      maxX: Math.max(...xs),
+      priority: refPriority(start.refs),
+      label: primaryRefLabel(start.refs),
+    });
+  }
+
+  // Pack chains onto horizontal rails without horizontal overlap (with padding).
+  const RAIL_PAD = 42;
+  const railSpans: Array<Array<{ minX: number; maxX: number }>> = [];
+  const railByChain = new Map<number, number>();
+  const railLabels = new Map<number, string>();
+
+  // Main/master stays on rail 0, develop on rail 1 when present.
+  for (const chain of chains) {
+    let chosen = -1;
+    const startRail = chain.priority === 0 ? 0 : 0;
+    for (let r = startRail; r < railSpans.length; r += 1) {
+      const overlaps = railSpans[r].some(
+        (span) => !(chain.maxX + RAIL_PAD < span.minX || chain.minX - RAIL_PAD > span.maxX),
+      );
+      if (!overlaps) {
+        chosen = r;
+        break;
+      }
+    }
+    if (chosen === -1) {
+      chosen = railSpans.length;
+      railSpans.push([]);
+    }
+    railSpans[chosen].push({ minX: chain.minX, maxX: chain.maxX });
+    railByChain.set(chain.id, chosen);
+    if (chain.label && !railLabels.has(chosen)) {
+      railLabels.set(chosen, chain.label);
+    }
+  }
+
+  const railBySha = new Map<string, number>();
+  const railColorBySha = new Map<string, { dark: string; light: string }>();
+
+  for (const chain of chains) {
+    const rail = railByChain.get(chain.id) ?? 0;
+    const colorIdx =
+      chain.priority === 0
+        ? 0
+        : chain.priority === 1
+          ? 2
+          : ((chain.id + (rail % 2)) % (BRANCH_COLORS_DARK.length - 1)) + 1;
+    const colors = {
+      dark: BRANCH_COLORS_DARK[colorIdx],
+      light: BRANCH_COLORS_LIGHT[colorIdx],
+    };
+    for (const sha of chain.shas) {
+      railBySha.set(sha, rail);
+      railColorBySha.set(sha, colors);
+    }
+  }
+
+  return {
+    railBySha,
+    chainBySha,
+    railColorBySha,
+    railLabels,
+    railCount: Math.max(1, railSpans.length),
+  };
+}
+
+export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions = {}): GraphLayout {
+  const mode: LayoutMode = options.layoutMode ?? 'author';
+  const minSlot = options.minSlotPx ?? DEFAULT_MIN_SLOT;
+  const pxPerSecond = options.pxPerSecond ?? DEFAULT_PX_PER_SECOND;
+  const maxGapSeconds = options.maxGapSeconds ?? DEFAULT_MAX_GAP_SECONDS;
+  const laneHeight = options.laneHeight ?? DEFAULT_LANE_HEIGHT;
+  const railHeight = options.railHeight ?? DEFAULT_RAIL_HEIGHT;
+
+  // Build author lanes summary (always used by the Owners panel in both modes).
+  const lanes: LayoutLane[] = [];
+  const laneIndex = new Map<string, number>();
+  for (const commit of commits) {
+    let index = laneIndex.get(commit.authorKey);
+    if (index === undefined) {
+      index = lanes.length;
+      laneIndex.set(commit.authorKey, index);
+      lanes.push({
+        key: commit.authorKey,
+        name: commit.authorName,
+        color: commit.authorColor,
+        colorLight: commit.authorColorLight,
+        index,
+        commitCount: 0,
+      });
+    }
+    lanes[index].commitCount += 1;
+  }
+
+  if (commits.length === 0) {
+    return {
+      mode,
+      lanes: [],
+      rails: [],
+      nodes: new Map(),
+      edges: [],
+      width: 320,
+      height: 160,
+      laneHeight,
+      minX: 0,
+      maxX: 0,
+      timeMin: 0,
+      timeMax: 0,
+      compressedGapCount: 0,
+    };
+  }
+
+  // Compact time axis: normal spacing up to maxGapSeconds, then capped.
+  const times = Array.from(new Set(commits.map((commit) => commit.date))).sort((a, b) => a - b);
+  const timeX = new Map<number, number>();
+  let x = 0;
+  let previous: number | undefined;
+  let compressedGapCount = 0;
+  for (const time of times) {
+    if (previous !== undefined) {
+      const gapSeconds = Math.max(0, (time - previous) / 1000);
+      if (gapSeconds > maxGapSeconds) compressedGapCount += 1;
+      x += Math.max(minSlot, Math.min(gapSeconds, maxGapSeconds) * pxPerSecond);
+    }
+    timeX.set(time, x);
+    previous = time;
+  }
+
+  // Break same-timestamp ties in parent-before-child order (left to right).
+  const commitsByTime = new Map<number, LayoutCommit[]>();
+  for (const commit of commits) {
+    const group = commitsByTime.get(commit.date);
+    if (group) group.push(commit);
+    else commitsByTime.set(commit.date, [commit]);
+  }
+  const tieOrder = new Map<string, number>();
+  for (const group of commitsByTime.values()) {
+    const bySha = new Map(group.map((commit) => [commit.sha, commit]));
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    const visit = (sha: string) => {
+      if (seen.has(sha)) return;
+      const commit = bySha.get(sha);
+      if (!commit) return;
+      seen.add(sha);
+      commit.parents.forEach(visit);
+      ordered.push(sha);
+    };
+    group.forEach((commit) => visit(commit.sha));
+    ordered.forEach((sha, index) => tieOrder.set(sha, index));
+  }
+
+  const xBySha = new Map<string, number>();
+  for (const commit of commits) {
+    xBySha.set(commit.sha, (timeX.get(commit.date) ?? 0) + (tieOrder.get(commit.sha) ?? 0) * minSlot);
+  }
+
+  const branchInfo = assignBranchRails(commits, xBySha);
+
+  // Compute Y coordinates & rails metadata based on layoutMode.
+  const yBySha = new Map<string, number>();
+  const rails: LayoutRail[] = [];
+  let totalHeight = 160;
+  const topPad = 24;
+  const bottomBadgePad = 76;
+
+  if (mode === 'branch') {
+    for (let r = 0; r < branchInfo.railCount; r += 1) {
+      const y = topPad + r * railHeight + railHeight / 2;
+      const sampleCommit = commits.find((c) => branchInfo.railBySha.get(c.sha) === r);
+      const rc = sampleCommit ? branchInfo.railColorBySha.get(sampleCommit.sha) : undefined;
+      rails.push({
+        index: r,
+        color: rc?.dark ?? BRANCH_COLORS_DARK[r % BRANCH_COLORS_DARK.length],
+        colorLight: rc?.light ?? BRANCH_COLORS_LIGHT[r % BRANCH_COLORS_LIGHT.length],
+        y,
+        label: branchInfo.railLabels.get(r),
+      });
+    }
+    for (const commit of commits) {
+      const r = branchInfo.railBySha.get(commit.sha) ?? 0;
+      yBySha.set(commit.sha, topPad + r * railHeight + railHeight / 2);
+    }
+    totalHeight = Math.max(topPad + branchInfo.railCount * railHeight + bottomBadgePad, 160);
+  } else {
+    // Author swimlane mode WITH sub-lanes per parallel branch inside each author!
+    const subLaneHeight = 36;
+    let cursorY = 0;
+    for (const lane of lanes) {
+      const laneCommits = commits.filter((c) => c.authorKey === lane.key);
+      const subInfo = assignBranchRails(laneCommits, xBySha);
+      const bandHeight = Math.max(laneHeight, subInfo.railCount * subLaneHeight + 28);
+      lane.yStart = cursorY;
+      lane.height = bandHeight;
+
+      const innerTop = cursorY + (bandHeight - (subInfo.railCount - 1) * subLaneHeight) / 2;
+      for (const commit of laneCommits) {
+        const sub = subInfo.railBySha.get(commit.sha) ?? 0;
+        yBySha.set(commit.sha, innerTop + sub * subLaneHeight);
+      }
+      rails.push({
+        index: lane.index,
+        color: lane.color,
+        colorLight: lane.colorLight,
+        y: cursorY + bandHeight / 2,
+        label: lane.name,
+      });
+      cursorY += bandHeight;
+    }
+    totalHeight = Math.max(cursorY + 40, 160);
+  }
+
+  const nodes = new Map<string, LayoutNode>();
+  for (const commit of commits) {
+    const lane = lanes[laneIndex.get(commit.authorKey) ?? 0];
+    const railIndex = branchInfo.railBySha.get(commit.sha) ?? 0;
+    const rc = branchInfo.railColorBySha.get(commit.sha) ?? {
+      dark: commit.authorColor,
+      light: commit.authorColorLight,
+    };
+    nodes.set(commit.sha, {
+      sha: commit.sha,
+      x: xBySha.get(commit.sha) ?? 0,
+      y: yBySha.get(commit.sha) ?? lane.index * laneHeight + laneHeight / 2,
+      laneIndex: lane.index,
+      laneKey: commit.authorKey,
+      railIndex,
+      authorName: commit.authorName,
+      refs: filterRefs(commit, options),
+      isMerge: commit.isMerge ?? commit.parents.length > 1,
+      color: commit.authorColor,
+      colorLight: commit.authorColorLight,
+      railColor: mode === 'branch' ? rc.dark : commit.authorColor,
+      railColorLight: mode === 'branch' ? rc.light : commit.authorColorLight,
+      date: commit.date,
+      subject: commit.subject,
+    });
+  }
+
+  // Nudge exact collisions along X so nodes stay legible.
+  const samePosition = new Map<string, LayoutNode[]>();
+  for (const node of nodes.values()) {
+    const key = `${Math.round(node.x * 10) / 10}|${Math.round(node.y * 10) / 10}`;
+    const group = samePosition.get(key);
+    if (group) group.push(node);
+    else samePosition.set(key, [node]);
+  }
+  for (const group of samePosition.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => a.sha.localeCompare(b.sha));
+    group.forEach((node, index) => {
+      if (index > 0) node.x += index * minSlot;
+    });
+  }
+
+  // Build edges flowing LEFT -> RIGHT (parent -> child), matching GitHub Network Graph.
+  const edges: LayoutEdge[] = [];
+  for (const commit of commits) {
+    const child = nodes.get(commit.sha);
+    if (!child) continue;
+    commit.parents.forEach((parentSha, parentIdx) => {
+      const parent = nodes.get(parentSha);
+      if (!parent) return;
+      const isSecondParent = parentIdx > 0;
+      const kind: LayoutEdge['kind'] =
+        Math.abs(parent.y - child.y) < 1 ? 'straight' : isSecondParent ? 'merge' : 'fork';
+      const colorSource = isSecondParent ? parent : child;
+      edges.push({
+        from: parentSha,
+        to: commit.sha,
+        path: routeEdgeForward(parent, child, kind),
+        color: mode === 'branch' ? colorSource.railColor : child.color,
+        colorLight: mode === 'branch' ? colorSource.railColorLight : child.colorLight,
+        kind,
+      });
+    });
+  }
+
+  let maxX = 0;
+  for (const node of nodes.values()) maxX = Math.max(maxX, node.x);
+  const width = Math.max(maxX + 80, 320);
+
+  return {
+    mode,
+    lanes,
+    rails,
+    nodes,
+    edges,
+    width,
+    height: totalHeight,
+    laneHeight: mode === 'branch' ? railHeight : laneHeight,
+    minX: 0,
+    maxX,
+    timeMin: times[0] ?? 0,
+    timeMax: times[times.length - 1] ?? 0,
+    compressedGapCount,
+  };
+}
+
+/**
+ * GitHub Network Graph orthogonal routing flowing left-to-right (parent -> child):
+ * - straight: direct horizontal line
+ * - fork (branch off): drop/rise vertically at parent X, then run horizontally right to child
+ * - merge (branch back in): run horizontally right from parent, then rise/drop vertically at child X
+ */
+function routeEdgeForward(parent: LayoutNode, child: LayoutNode, kind: LayoutEdge['kind']): string {
+  const x1 = parent.x;
+  const y1 = parent.y;
+  const x2 = child.x;
+  const y2 = child.y;
+  const r = 6;
+  const nodeOffset = 10;
+
+  // Same horizontal line (straight flow).
+  if (Math.abs(y2 - y1) < 1) {
+    const startX = x1 + nodeOffset;
+    const endX = x2 - nodeOffset;
+    if (endX <= startX) {
+      return `M ${x1} ${y1} L ${x2} ${y2}`;
+    }
+    return `M ${startX} ${y1} L ${endX} ${y2}`;
+  }
+
+  const dy = y2 - y1;
+  const dirY = dy > 0 ? 1 : -1;
+  const absDy = Math.abs(dy);
+  const cr = Math.min(r, absDy / 2);
+
+  // If child is to the right of parent (normal forward timeline).
+  if (x2 > x1 + 6) {
+    const dx = x2 - x1;
+    const hr = Math.min(cr, dx / 2);
+
+    if (kind === 'fork') {
+      // Leave parent vertically, curve right into child's rail.
+      return [
+        `M ${x1} ${y1 + dirY * 6}`,
+        `L ${x1} ${y2 - dirY * hr}`,
+        `Q ${x1} ${y2} ${x1 + hr} ${y2}`,
+        `L ${x2 - nodeOffset} ${y2}`,
+      ].join(' ');
+    }
+
+    // Merge: leave parent horizontally right, curve vertically into child.
+    return [
+      `M ${x1 + nodeOffset} ${y1}`,
+      `L ${x2 - hr} ${y1}`,
+      `Q ${x2} ${y1} ${x2} ${y1 + dirY * hr}`,
+      `L ${x2} ${y2 - dirY * nodeOffset}`,
+    ].join(' ');
+  }
+
+  // Fallback for rare out-of-order timestamps: jog cleanly around.
+  const midX = Math.max(x1, x2) + 18;
+  return [
+    `M ${x1 + nodeOffset} ${y1}`,
+    `L ${midX - cr} ${y1}`,
+    `Q ${midX} ${y1} ${midX} ${y1 + dirY * cr}`,
+    `L ${midX} ${y2 - dirY * cr}`,
+    `Q ${midX} ${y2} ${midX - cr} ${y2}`,
+    `L ${x2 + nodeOffset} ${y2}`,
+  ].join(' ');
+}
