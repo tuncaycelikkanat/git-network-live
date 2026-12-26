@@ -127,8 +127,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   }, [fullscreen, layout, size, applyFit]);
 
   const clampViewport = useCallback(
-    (next: Viewport): Viewport =>
-      clampViewportToBounds(next, { width: layout.width, height: layout.height }, size, 48),
+    (next: Viewport): Viewport => clampViewportToBounds(next, { width: layout.width, height: layout.height }, size, 48),
     [layout.width, layout.height, size],
   );
 
