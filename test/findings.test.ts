@@ -1,0 +1,210 @@
+import { describe, expect, it } from 'vitest';
+import type { RawCommit } from '../src/gitService';
+import {
+  analyzeSnapshot,
+  buildHealthReport,
+  meetsSeverity,
+  paginateFindings,
+  sanitizeUntrusted,
+  stableFindingId,
+  type RepoSnapshot,
+} from '../src/findings';
+
+const BASE_TIME = Date.UTC(2026, 5, 1, 12, 0, 0);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const commit = (overrides: Partial<RawCommit> & { sha: string }): RawCommit => ({
+  parents: [],
+  authorName: 'Alice Doe',
+  authorEmail: 'alice@example.com',
+  date: BASE_TIME,
+  committerDate: BASE_TIME,
+  tree: '1'.repeat(40),
+  subject: 'feat: work',
+  message: 'feat: work',
+  refs: [],
+  ...overrides,
+});
+
+const snapshot = (overrides: Partial<RepoSnapshot> = {}): RepoSnapshot => ({
+  repoRoot: '/tmp/repo',
+  defaultBranch: 'main',
+  branch: 'main',
+  commits: [],
+  totalCommits: 0,
+  refs: [],
+  shallow: false,
+  nowMs: BASE_TIME + 10 * DAY_MS,
+  fetchedAt: null,
+  aheadBehindSupported: true,
+  ...overrides,
+});
+
+describe('sanitizeUntrusted and stableFindingId', () => {
+  it('strips ANSI, control, bidi, zero-width characters and truncates at maxLen', () => {
+    const nasty = 'feat\x1b[31m:\x1b[0m \u202Eevil\u200B\n\tline\uFEFF' + 'x'.repeat(120);
+    const cleaned = sanitizeUntrusted(nasty, 40);
+    expect(cleaned).not.toMatch(/[\u200B-\u200F\u202A-\u202E\uFEFF]/);
+    expect(Array.from(cleaned).every((ch) => ch.charCodeAt(0) >= 0x20)).toBe(true);
+    expect(cleaned).not.toContain('[31m');
+    expect(cleaned.length).toBeLessThanOrEqual(40);
+    expect(cleaned.endsWith('…')).toBe(true);
+  });
+
+  it('produces deterministic IDs independent of input key order', () => {
+    expect(stableFindingId('clock-skew', ['bbb', 'aaa'])).toBe(stableFindingId('clock-skew', ['aaa', 'bbb']));
+    expect(stableFindingId('clock-skew', ['aaa'])).not.toBe(stableFindingId('empty-commit', ['aaa']));
+  });
+});
+
+describe('findings rules', () => {
+  it('detects clock-skew using committerDate with 5-minute tolerance (ignoring old authorDate)', () => {
+    const parent = commit({ sha: 'a'.repeat(40), committerDate: BASE_TIME + 60 * 60 * 1000, date: BASE_TIME });
+    // Rebased commit: old authorDate, valid committerDate -> NOT clock skew
+    const rebased = commit({
+      sha: 'b'.repeat(40),
+      parents: [parent.sha],
+      date: BASE_TIME - 10 * DAY_MS,
+      committerDate: BASE_TIME + 61 * 60 * 1000,
+    });
+    // Within 5m tolerance -> NOT clock skew
+    const slight = commit({
+      sha: 'c'.repeat(40),
+      parents: [parent.sha],
+      committerDate: BASE_TIME + 57 * 60 * 1000,
+    });
+    // Earlier than parent by 30m -> clock-skew finding
+    const skewed = commit({
+      sha: 'd'.repeat(40),
+      parents: [parent.sha],
+      committerDate: BASE_TIME + 30 * 60 * 1000,
+    });
+
+    const { findings } = analyzeSnapshot(snapshot({ commits: [parent, rebased, slight, skewed], totalCommits: 4 }));
+    const skew = findings.filter((f) => f.rule === 'clock-skew');
+    expect(skew).toHaveLength(1);
+    expect(skew[0]).toMatchObject({ sev: 'warn', conf: 'certain' });
+  });
+
+  it('detects empty-commit when tree equals single parent tree and skips normal changes', () => {
+    const root = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const empty = commit({ sha: 'b'.repeat(40), parents: [root.sha], tree: '1'.repeat(40), subject: 'chore: empty' });
+    const changed = commit({ sha: 'c'.repeat(40), parents: [empty.sha], tree: '2'.repeat(40) });
+
+    const { findings } = analyzeSnapshot(snapshot({ commits: [root, empty, changed], totalCommits: 3 }));
+    const empties = findings.filter((f) => f.rule === 'empty-commit');
+    expect(empties).toHaveLength(1);
+    expect(empties[0]).toMatchObject({ sev: 'info', conf: 'certain' });
+  });
+
+  it('detects noop-merge when merge tree equals first-parent tree', () => {
+    const p1 = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const p2 = commit({ sha: 'b'.repeat(40), tree: '2'.repeat(40) });
+    const noop = commit({ sha: 'c'.repeat(40), parents: [p1.sha, p2.sha], tree: '1'.repeat(40), subject: 'Merge' });
+    const real = commit({ sha: 'd'.repeat(40), parents: [p1.sha, p2.sha], tree: '3'.repeat(40), subject: 'Merge ok' });
+
+    const { findings } = analyzeSnapshot(snapshot({ commits: [p1, p2, noop, real], totalCommits: 4 }));
+    const merges = findings.filter((f) => f.rule === 'noop-merge');
+    expect(merges).toHaveLength(1);
+    expect(merges[0]).toMatchObject({ sev: 'warn', conf: 'certain' });
+  });
+
+  it('detects identity-split deterministically, supports noreply, and keeps dev1 != dev2 distinct', () => {
+    const c1 = commit({ sha: '1'.repeat(40), authorName: 'Kerem Acar', authorEmail: 'kerem@example.com' });
+    const c2 = commit({
+      sha: '2'.repeat(40),
+      authorName: 'kerem acar',
+      authorEmail: '12345+keremacar@users.noreply.github.com',
+    });
+    const dev1 = commit({ sha: '3'.repeat(40), authorName: 'dev1', authorEmail: 'dev1@example.com' });
+    const dev2 = commit({ sha: '4'.repeat(40), authorName: 'dev2', authorEmail: 'dev2@example.com' });
+
+    const resA = analyzeSnapshot(snapshot({ commits: [c1, c2, dev1, dev2], totalCommits: 4 }));
+    const resB = analyzeSnapshot(snapshot({ commits: [dev2, c2, dev1, c1], totalCommits: 4 }));
+
+    expect(resA.findings.map((f) => f.id)).toEqual(resB.findings.map((f) => f.id));
+    const splits = resA.findings.filter((f) => f.rule === 'identity-split');
+    expect(splits).toHaveLength(1);
+    expect(splits[0].untrusted.names).toEqual(['Kerem Acar', 'kerem acar']);
+  });
+
+  it('detects behind-stale and upstream-gone while exempting protected and release branches', () => {
+    const snap = snapshot({
+      refs: [
+        { name: 'main', kind: 'local', sha: '1'.repeat(40), committerDate: BASE_TIME - 100 * DAY_MS, behind: 0 },
+        {
+          name: 'release/1.0',
+          kind: 'local',
+          sha: '2'.repeat(40),
+          committerDate: BASE_TIME - 100 * DAY_MS,
+          behind: 30,
+        },
+        {
+          name: 'feat/stale-behind',
+          kind: 'local',
+          sha: '3'.repeat(40),
+          committerDate: BASE_TIME - 60 * DAY_MS,
+          ahead: 2,
+          behind: 25,
+          track: '[gone]',
+        },
+        {
+          name: 'feat/active',
+          kind: 'local',
+          sha: '4'.repeat(40),
+          committerDate: BASE_TIME + 9 * DAY_MS,
+          ahead: 1,
+          behind: 2,
+        },
+      ],
+    });
+    const { findings } = analyzeSnapshot(snap);
+    expect(findings.filter((f) => f.rule === 'upstream-gone')).toHaveLength(1);
+    const stale = findings.filter((f) => f.rule === 'behind-stale');
+    expect(stale).toHaveLength(1);
+    expect(stale[0]).toMatchObject({ sev: 'warn', conf: 'certain' });
+  });
+
+  it('records skipped rules on shallow clones and when ahead-behind is unsupported', () => {
+    const { findings, skipped } = analyzeSnapshot(snapshot({ shallow: true, aheadBehindSupported: false }));
+    expect(findings).toEqual([]);
+    expect(skipped.map((s) => s.rule)).toContain('clock-skew');
+    expect(skipped.map((s) => s.rule)).toContain('empty-commit');
+    expect(skipped.map((s) => s.rule)).toContain('noop-merge');
+    expect(skipped.map((s) => s.rule)).toContain('behind-stale:ahead-behind');
+  });
+
+  it('paginates, filters, checks severity threshold, and builds a compact health report', () => {
+    const root = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const e1 = commit({ sha: 'b'.repeat(40), parents: [root.sha], tree: '1'.repeat(40) });
+    const e2 = commit({ sha: 'c'.repeat(40), parents: [e1.sha], tree: '1'.repeat(40) });
+    const p2 = commit({ sha: 'd'.repeat(40), tree: '2'.repeat(40) });
+    const noop = commit({ sha: 'e'.repeat(40), parents: [e2.sha, p2.sha], tree: '1'.repeat(40) });
+
+    const snap = snapshot({ commits: [root, e1, e2, p2, noop], totalCommits: 100 });
+    const { findings, skipped } = analyzeSnapshot(snap);
+    const report = buildHealthReport(snap, findings, skipped);
+
+    expect(report.v).toBe(1);
+    expect(report.truncated).toBe(true);
+    expect(report.counts.warn).toBe(1);
+    expect(report.counts.info).toBe(2);
+    expect(JSON.stringify(report).length).toBeLessThan(1200);
+
+    expect(meetsSeverity(findings, 'warn')).toBe(true);
+    expect(meetsSeverity(findings, 'error')).toBe(false);
+
+    const page1 = paginateFindings(findings, { limit: 2 });
+    expect(page1.items).toHaveLength(2);
+    expect(page1.truncated).toBe(true);
+    expect(page1.next_cursor).toBe('2');
+
+    const page2 = paginateFindings(findings, { limit: 2, cursor: page1.next_cursor! });
+    expect(page2.items).toHaveLength(1);
+    expect(page2.truncated).toBe(false);
+
+    const onlyWarn = paginateFindings(findings, { minSeverity: 'warn' });
+    expect(onlyWarn.items).toHaveLength(1);
+    expect(onlyWarn.items[0].rule).toBe('noop-merge');
+  });
+});
