@@ -1,5 +1,7 @@
 import type { LayoutMode } from '../../src/graphLayout';
 
+export type LabelMode = 'on' | 'hover' | 'off';
+
 export interface AuthorOption {
   key: string;
   name: string;
@@ -33,6 +35,10 @@ export interface ToolbarProps {
   onToggleFilters: () => void;
   layoutMode?: LayoutMode;
   onLayoutModeChange?: (mode: LayoutMode) => void;
+  labelMode?: LabelMode;
+  onLabelModeChange?: (mode: LabelMode) => void;
+  showTags?: boolean;
+  onToggleTags?: () => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -63,6 +69,10 @@ export function Toolbar({
   onToggleFilters,
   layoutMode = 'branch',
   onLayoutModeChange,
+  labelMode = 'on',
+  onLabelModeChange,
+  showTags = true,
+  onToggleTags,
   fullscreen = false,
   onToggleFullscreen,
 }: ToolbarProps) {
@@ -116,6 +126,46 @@ export function Toolbar({
             Author
           </button>
         </div>
+      )}
+
+      {onLabelModeChange && (
+        <div className="mode-toggle" role="group" aria-label="Ref label display mode">
+          <button
+            type="button"
+            className={labelMode === 'on' ? 'active' : ''}
+            onClick={() => onLabelModeChange('on')}
+            title="Smart labels: top rail upward, lower rails downward"
+          >
+            Labels
+          </button>
+          <button
+            type="button"
+            className={labelMode === 'hover' ? 'active' : ''}
+            onClick={() => onLabelModeChange('hover')}
+            title="Compact dots; show horizontal names on hover"
+          >
+            Hover
+          </button>
+          <button
+            type="button"
+            className={labelMode === 'off' ? 'active' : ''}
+            onClick={() => onLabelModeChange('off')}
+            title="Hide all branch and tag labels"
+          >
+            Off
+          </button>
+        </div>
+      )}
+
+      {onToggleTags && (
+        <button
+          type="button"
+          className={`btn tag-toggle ${showTags ? 'active' : ''}`}
+          onClick={onToggleTags}
+          title={showTags ? 'Hide version tags' : 'Show version tags'}
+        >
+          ◆ Tags
+        </button>
       )}
 
       <button className={`chip-button ${filterCount > 0 ? 'active' : ''}`} onClick={onToggleFilters}>

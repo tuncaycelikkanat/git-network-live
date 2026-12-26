@@ -248,6 +248,22 @@ button {
   background: var(--accent-soft);
 }
 
+.tag-toggle {
+  font-size: 11.5px;
+  padding: 4.5px 9px;
+}
+
+.tag-toggle.active {
+  border-color: var(--yellow);
+  background: rgba(210, 153, 34, 0.14);
+  color: #e3b341;
+}
+
+body[data-theme='light'] .tag-toggle.active {
+  color: #7a5200;
+  background: #fff8c5;
+}
+
 body.is-fullscreen {
   padding: 0 !important;
 }

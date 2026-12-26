@@ -378,7 +378,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   const yBySha = new Map<string, number>();
   const rails: LayoutRail[] = [];
   let totalHeight = 160;
-  const topPad = 24;
+  const topPad = mode === 'branch' ? 104 : 24;
   const bottomBadgePad = 128;
 
   if (mode === 'branch') {
