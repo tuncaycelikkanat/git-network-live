@@ -1,0 +1,222 @@
+/**
+ * Author identity resolution.
+ *
+ * Identities are merged in this order of confidence:
+ *  1. exact email (case-insensitive),
+ *  2. a loose name key (Turkish folding, digits/punctuation removed),
+ *  3. a GitHub noreply username when it matches a known loose name.
+ *
+ * `authorAliases` maps an email or folded name to a canonical display name.
+ * `authorColors` maps an email or folded name to a hex color.
+ */
+
+export const AUTHOR_COLORS = ['#58a6ff', '#3fb950', '#bc8cff', '#d29922', '#f778ba', '#ff7b72', '#39c5cf', '#e3b341'];
+
+export const AUTHOR_COLORS_LIGHT = [
+  '#0b5cad',
+  '#1b6e2c',
+  '#6b3fa0',
+  '#8a5a00',
+  '#a13468',
+  '#b3261e',
+  '#0f6b72',
+  '#8a6400',
+];
+
+const DARK_TO_LIGHT: Record<string, string> = {
+  '#58a6ff': AUTHOR_COLORS_LIGHT[0],
+  '#3fb950': AUTHOR_COLORS_LIGHT[1],
+  '#bc8cff': AUTHOR_COLORS_LIGHT[2],
+  '#d29922': AUTHOR_COLORS_LIGHT[3],
+  '#f778ba': AUTHOR_COLORS_LIGHT[4],
+  '#ff7b72': AUTHOR_COLORS_LIGHT[5],
+  '#39c5cf': AUTHOR_COLORS_LIGHT[6],
+  '#e3b341': AUTHOR_COLORS_LIGHT[7],
+};
+
+const TURKISH_MAP: Record<string, string> = {
+  ç: 'c',
+  Ç: 'C',
+  ş: 's',
+  Ş: 'S',
+  ğ: 'g',
+  Ğ: 'G',
+  ı: 'i',
+  İ: 'i',
+  ö: 'o',
+  Ö: 'O',
+  ü: 'u',
+  Ü: 'U',
+};
+
+/** Fold Turkish characters and other accents to ASCII, lowercase, collapse spaces. */
+export function foldTurkish(value: string): string {
+  let folded = (value ?? '').replace(/[çÇşŞğĞıİöÖüÜ]/g, (ch) => TURKISH_MAP[ch] ?? ch);
+  folded = folded.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return folded.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** Normalized display key: folded, single-spaced, lowercase. */
+export function normalizeName(value: string): string {
+  return foldTurkish(value);
+}
+
+/**
+ * Aggressive matching key used only to detect the same person spelled with
+ * extra digits/punctuation (`Kerem0Acar` vs `Kerem Acar`). Digits are removed
+ * deliberately so GitHub usernames and display names stay joinable.
+ */
+export function looseName(value: string): string {
+  return normalizeName(value)
+    .replace(/[^\p{L}\p{N}]/gu, '')
+    .replace(/\d+/g, '');
+}
+
+/** Extract the username from a GitHub noreply email. */
+export function parseGithubNoreply(email: string): string | null {
+  const match = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i.exec((email ?? '').trim());
+  return match ? match[1] : null;
+}
+
+function hashString(value: string): number {
+  // FNV-1a, stable across runs and platforms.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export interface AuthorIdentity {
+  key: string;
+  name: string;
+  email: string;
+  color: string;
+  colorLight: string;
+  commitCount: number;
+}
+
+export interface AuthorRegistryOptions {
+  authorAliases?: Record<string, string>;
+  authorColors?: Record<string, string>;
+}
+
+export class AuthorRegistry {
+  private readonly identities = new Map<string, AuthorIdentity>();
+  private readonly byEmail = new Map<string, string>();
+  private readonly byLoose = new Map<string, string>();
+  private readonly aliases: Record<string, string>;
+  private readonly colors: Record<string, string>;
+
+  constructor(options: AuthorRegistryOptions = {}) {
+    this.aliases = options.authorAliases ?? {};
+    this.colors = options.authorColors ?? {};
+  }
+
+  resolve(rawName: string, rawEmail: string): AuthorIdentity {
+    const name = (rawName ?? '').trim() || 'Unknown';
+    const email = (rawEmail ?? '').trim();
+    const foldedEmail = email.toLowerCase();
+    const foldedName = normalizeName(name);
+    const loose = looseName(name);
+    const aliasCanonical = this.lookupAlias(foldedEmail, foldedName);
+
+    let identity: AuthorIdentity | undefined;
+
+    if (aliasCanonical) {
+      const aliasId = this.byLoose.get(looseName(aliasCanonical));
+      if (aliasId) identity = this.identities.get(aliasId);
+      if (!identity) {
+        const canonicalEmail = this.byEmail.get(foldedEmail);
+        if (canonicalEmail) identity = this.identities.get(canonicalEmail);
+      }
+    }
+
+    if (!identity && foldedEmail) {
+      const existingId = this.byEmail.get(foldedEmail);
+      if (existingId) identity = this.identities.get(existingId);
+    }
+
+    if (!identity && loose) {
+      const existingId = this.byLoose.get(loose);
+      if (existingId) identity = this.identities.get(existingId);
+    }
+
+    if (!identity && foldedEmail) {
+      const noreplyUser = parseGithubNoreply(foldedEmail);
+      if (noreplyUser) {
+        const existingId = this.byLoose.get(looseName(noreplyUser));
+        if (existingId) identity = this.identities.get(existingId);
+      }
+    }
+
+    if (identity) {
+      if (aliasCanonical && identity.name !== aliasCanonical) identity.name = aliasCanonical;
+      if (foldedEmail) this.byEmail.set(foldedEmail, identity.key);
+      if (loose) this.byLoose.set(loose, identity.key);
+      const noreplyUser = foldedEmail ? parseGithubNoreply(foldedEmail) : null;
+      if (noreplyUser) {
+        const userLoose = looseName(noreplyUser);
+        if (userLoose && !this.byLoose.has(userLoose)) this.byLoose.set(userLoose, identity.key);
+      }
+      identity.commitCount += 1;
+      // A later explicit alias/color still wins when supplied.
+      const colors = this.colorsFor(identity.key, foldedEmail, foldedName);
+      if (colors) {
+        identity.color = colors.color;
+        identity.colorLight = colors.colorLight;
+      }
+      return identity;
+    }
+
+    const id =
+      foldedEmail && !parseGithubNoreply(foldedEmail) ? foldedEmail : `name:${loose || foldedEmail || foldedName}`;
+    const colors = this.colorsFor(id, foldedEmail, foldedName);
+    const paletteIndex = hashString(id) % AUTHOR_COLORS.length;
+    const created: AuthorIdentity = {
+      key: id,
+      name: aliasCanonical ?? name,
+      email: foldedEmail,
+      color: colors?.color ?? AUTHOR_COLORS[paletteIndex],
+      colorLight: colors?.colorLight ?? AUTHOR_COLORS_LIGHT[paletteIndex],
+      commitCount: 1,
+    };
+    this.identities.set(id, created);
+    if (foldedEmail) this.byEmail.set(foldedEmail, id);
+    if (loose) this.byLoose.set(loose, id);
+    const noreplyUser = foldedEmail ? parseGithubNoreply(foldedEmail) : null;
+    if (noreplyUser) {
+      const userLoose = looseName(noreplyUser);
+      if (userLoose && !this.byLoose.has(userLoose)) this.byLoose.set(userLoose, id);
+    }
+    return created;
+  }
+
+  private lookupAlias(foldedEmail: string, foldedName: string): string | null {
+    const direct = this.aliases[foldedEmail] ?? this.aliases[foldedName];
+    if (direct) return direct;
+    // Aliases may be keyed by the raw (non-folded) display name.
+    for (const [key, value] of Object.entries(this.aliases)) {
+      if (key.trim().toLowerCase() === foldedEmail || normalizeName(key) === foldedName) return value;
+    }
+    return null;
+  }
+
+  private colorsFor(id: string, email: string, foldedName: string) {
+    const override =
+      this.colors[email.toLowerCase()] ?? this.colors[foldedName] ?? this.colors[foldTurkish(foldedName)] ?? '';
+    if (!override) return null;
+    const light = DARK_TO_LIGHT[override] ?? AUTHOR_COLORS_LIGHT[hashString(id) % AUTHOR_COLORS_LIGHT.length];
+    return { color: override, colorLight: light };
+  }
+
+  all(): AuthorIdentity[] {
+    return [...this.identities.values()];
+  }
+}
+
+/** Convenience helper for one-shot normalization (does not merge across calls). */
+export function normalizeAuthor(name: string, email: string, options: AuthorRegistryOptions = {}): AuthorIdentity {
+  return new AuthorRegistry(options).resolve(name, email);
+}
