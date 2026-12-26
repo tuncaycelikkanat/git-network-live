@@ -1,3 +1,5 @@
+import type { Finding } from './findings';
+
 export interface Author {
   /** Stable identity key (email or generated name key). */
   key: string;
@@ -75,6 +77,7 @@ export type HostToWebview =
     }
   | { type: 'commitFiles'; sha: string; files: FileChange[] }
   | { type: 'compareFiles'; a: string; b: string; files: FileChange[] }
+  | { type: 'findings'; findings: Finding[]; suppressed: string[] }
   | { type: 'toast'; message: string; level: 'info' | 'warn' | 'error' }
   | { type: 'exportSaved'; message: string }
   | { type: 'exportError'; message: string }
@@ -109,4 +112,47 @@ export type WebviewToHost =
   | { type: 'merge'; branch: string }
   | { type: 'cherryPick'; sha: string }
   | { type: 'exportSvg'; filename: string; svg: string }
-  | { type: 'exportPng'; filename: string; png: string };
+  | { type: 'exportPng'; filename: string; png: string }
+  | { type: 'suppressFinding'; id: string }
+  | { type: 'unsuppressFinding'; id: string };
+
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isOptStr = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+
+export function isWebviewToHost(value: unknown): value is WebviewToHost {
+  if (!value || typeof value !== 'object') return false;
+  const msg = value as Record<string, unknown>;
+  switch (msg.type) {
+    case 'ready':
+    case 'loadMore':
+    case 'refresh':
+    case 'fetch':
+    case 'toggleFullscreen':
+    case 'clearSelection':
+      return true;
+    case 'select':
+    case 'compare':
+    case 'loadCommitFiles':
+    case 'cherryPick':
+      return isStr(msg.sha);
+    case 'loadCompareFiles':
+      return isStr(msg.a) && isStr(msg.b);
+    case 'openDiff':
+      return isStr(msg.a) && isStr(msg.b) && isStr(msg.path) && isStr(msg.title) && isOptStr(msg.oldPath);
+    case 'checkout':
+      return isStr(msg.ref);
+    case 'createBranch':
+      return isStr(msg.startSha) && isOptStr(msg.name);
+    case 'merge':
+      return isStr(msg.branch);
+    case 'exportSvg':
+      return isStr(msg.filename) && isStr(msg.svg);
+    case 'exportPng':
+      return isStr(msg.filename) && isStr(msg.png);
+    case 'suppressFinding':
+    case 'unsuppressFinding':
+      return isStr(msg.id);
+    default:
+      return false;
+  }
+}

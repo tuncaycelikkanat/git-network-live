@@ -99,11 +99,13 @@ describe('createNonce / getWebviewHtml / createGraphPanel', () => {
     expect(panel).toBe(mocks.panel);
     expect(mocks.panel.webview.html).toContain('Git Network');
     expect(mocks.panel.webview.html).toContain('webview.js');
-    expect(mocks.panel.webview.onDidReceiveMessage).toHaveBeenCalledWith(onMessage);
+    expect(mocks.panel.webview.onDidReceiveMessage).toHaveBeenCalledTimes(1);
 
     const handler = mocks.panel.webview.onDidReceiveMessage.mock.calls[0][0] as (message: unknown) => void;
     handler({ type: 'ready' });
     expect(onMessage).toHaveBeenCalledWith({ type: 'ready' });
+    handler({ type: 'invalid-unknown' });
+    expect(onMessage).toHaveBeenCalledTimes(1);
   });
 });
 
