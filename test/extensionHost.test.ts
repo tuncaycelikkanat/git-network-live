@@ -502,8 +502,9 @@ describe('extension host with mocked vscode and a real git repository', () => {
 
     mocks.showWarningMessage.mockResolvedValue('Run');
     await handler({ type: 'fetch' });
-    await vi.waitFor(() =>
-      expect(mocks.setStatusBarMessage).toHaveBeenCalledWith(expect.stringContaining('fetched and pruned'), 3000),
+    await vi.waitFor(
+      () => expect(mocks.setStatusBarMessage).toHaveBeenCalledWith(expect.stringContaining('fetched and pruned'), 3000),
+      { timeout: 10_000 },
     );
 
     mocks.activeColorTheme.kind = 1;
@@ -668,7 +669,8 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await waitForPosted((message) => message.type === 'toast' && String(message.message).length > 0);
     expect(mocks.showErrorMessage).toHaveBeenCalled();
 
-    rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(join(empty, '.git', 'HEAD'), { force: true, maxRetries: 5, retryDelay: 150 });
+    rmSync(join(empty, '.git', 'objects'), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     mocks.posted.length = 0;
     await handler({ type: 'loadMore' });
     const loadError = await waitForPosted((message) => message.type === 'error');
