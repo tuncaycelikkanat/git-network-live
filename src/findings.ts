@@ -12,7 +12,11 @@ export type RuleId =
   | 'behind-stale'
   | 'upstream-gone'
   | 'merged-not-deleted'
-  | 'content-integrated';
+  | 'content-integrated'
+  | 'case-collision'
+  | 'secret-like-path'
+  | 'large-blob'
+  | 'conflict-forecast';
 
 export interface RepoProfile {
   name: 'gitflow' | 'trunk' | 'unknown';
