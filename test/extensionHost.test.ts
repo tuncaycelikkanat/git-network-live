@@ -668,7 +668,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await waitForPosted((message) => message.type === 'toast' && String(message.message).length > 0);
     expect(mocks.showErrorMessage).toHaveBeenCalled();
 
-    rmSync(empty, { recursive: true, force: true });
+    rmSync(empty, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     mocks.posted.length = 0;
     await handler({ type: 'loadMore' });
     const loadError = await waitForPosted((message) => message.type === 'error');
@@ -732,5 +732,11 @@ describe('extension host with mocked vscode and a real git repository', () => {
 });
 
 afterAll(() => {
-  while (repos.length > 0) rmSync(repos.pop()!, { recursive: true, force: true });
+  while (repos.length > 0) {
+    try {
+      rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    } catch {
+      // Windows may briefly hold a handle on temp git directories.
+    }
+  }
 });
