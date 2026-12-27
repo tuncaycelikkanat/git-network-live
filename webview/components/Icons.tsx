@@ -184,3 +184,14 @@ export function AlertIcon({ size = 14, className }: IconProps) {
     </svg>
   );
 }
+
+export function PaletteIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M8 2a6 6 0 1 0 0 12h1.2a1.3 1.3 0 0 0 1.2-1.8 1.2 1.2 0 0 1 1.1-1.7H13a1 1 0 0 0 1-1A6 6 0 0 0 8 2z" />
+      <circle cx="5.2" cy="7.2" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="7.4" cy="4.8" r="0.7" fill="currentColor" stroke="none" />
+      <circle cx="10.4" cy="5.6" r="0.7" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

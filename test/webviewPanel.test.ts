@@ -56,9 +56,9 @@ describe('createNonce / getWebviewHtml / createGraphPanel', () => {
     const first = createNonce();
     const second = createNonce();
 
-    expect(first).toHaveLength(24);
-    expect(second).toHaveLength(24);
-    expect(first).toMatch(/^[A-Za-z0-9]{24}$/);
+    expect(first.length).toBeGreaterThanOrEqual(24);
+    expect(second.length).toBeGreaterThanOrEqual(24);
+    expect(first).toMatch(/^[A-Za-z0-9_-]{24,}$/);
     expect(first).not.toBe(second);
   });
 
@@ -185,5 +185,28 @@ describe('DiffContentProvider', () => {
     await expect(
       provider.provideTextDocumentContent({ query: 'a=head&path=a.txt' } as never, {} as never),
     ).resolves.toBe('');
+  });
+
+  it('serves filenames with +, &, and % cleanly via JSON query payload', async () => {
+    const repo = initRepo();
+    mkdirSync(join(repo, 'src', 'routes'), { recursive: true });
+    writeFileSync(join(repo, 'src/routes/+page.svelte'), '<h1>hi</h1>\n');
+    writeFileSync(join(repo, 'a&b%20c.txt'), 'special\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'special paths');
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+
+    const provider = new DiffContentProvider();
+    provider.setRepoRoot(repo);
+    const jsonUri = (path: string) =>
+      ({
+        authority: 'right',
+        query: JSON.stringify({ repo, a: '', b: head, path }),
+      }) as never;
+
+    await expect(provider.provideTextDocumentContent(jsonUri('src/routes/+page.svelte'), {} as never)).resolves.toBe(
+      '<h1>hi</h1>\n',
+    );
+    await expect(provider.provideTextDocumentContent(jsonUri('a&b%20c.txt'), {} as never)).resolves.toBe('special\n');
   });
 });

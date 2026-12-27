@@ -6,7 +6,7 @@ import { Toolbar } from '../../webview/components/Toolbar';
 import { CommitDrawer } from '../../webview/components/CommitDrawer';
 import { ContextMenu } from '../../webview/components/ContextMenu';
 import { Tooltip } from '../../webview/components/Tooltip';
-import { buildGraphLayout, type LayoutCommit } from '../../src/graphLayout';
+import { buildGraphLayout, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
 import type { Commit, FileChange } from '../../src/types';
 import { EMPTY_TREE } from '../../webview/utils';
 
@@ -704,7 +704,7 @@ describe('Tooltip', () => {
     });
 
     const { container } = render(<Tooltip commit={commitWithRefs} x={2000} y={2000} />);
-    const tooltip = container.querySelector('.tooltip')!;
+    const tooltip = container.querySelector('.tooltip') as HTMLElement;
 
     expect(tooltip.querySelector('.tooltip-sha')?.textContent).toBe('11111111');
     expect(tooltip.textContent).toContain('merge');

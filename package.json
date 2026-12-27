@@ -1,14 +1,44 @@
 {
   "name": "git-network-live",
   "displayName": "Git Network Live",
-  "description": "Real-time, multi-author swimlane network graph for any local Git repository.",
-  "version": "1.5.0",
-  "bin": {
-    "git-network-live": "./out/cli.js"
-  },
+  "description": "Real-time, multi-author swimlane network graph, repository health analyzer, CLI, and read-only MCP server for any local Git repository.",
+  "version": "1.6.0",
+  "license": "MIT",
   "publisher": "tuncay",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tuncaycelikkanat/git-network-live.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tuncaycelikkanat/git-network-live/issues"
+  },
+  "homepage": "https://github.com/tuncaycelikkanat/git-network-live#readme",
+  "keywords": [
+    "git",
+    "network",
+    "graph",
+    "swimlane",
+    "history",
+    "mcp",
+    "cli",
+    "diagnostics",
+    "themes"
+  ],
+  "bin": {
+    "git-network-live": "./out/cli.js",
+    "git-network-live-mcp": "./out/mcp.js"
+  },
+  "files": [
+    "out/extension.js",
+    "out/cli.js",
+    "out/mcp.js",
+    "webview/dist/**",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.85.0",
+    "node": ">=20.0.0"
   },
   "capabilities": {
     "untrustedWorkspaces": {
@@ -17,35 +47,37 @@
     "virtualWorkspaces": false
   },
   "categories": [
-    "Other"
+    "SCM Providers",
+    "Visualization"
   ],
   "main": "./out/extension.js",
   "activationEvents": [
     "onCommand:gitNetworkLive.open",
     "onCommand:gitNetworkLive.fetchAll",
     "onCommand:gitNetworkLive.refresh",
+    "onCommand:gitNetworkLive.reload",
     "onStartupFinished"
   ],
   "contributes": {
     "commands": [
       {
         "command": "gitNetworkLive.open",
-        "title": "Git Network Live: Open Network Graph",
+        "title": "Open Network Graph",
         "category": "Git Network Live"
       },
       {
         "command": "gitNetworkLive.fetchAll",
-        "title": "Git Network Live: Fetch All & Prune",
+        "title": "Fetch All & Prune",
         "category": "Git Network Live"
       },
       {
         "command": "gitNetworkLive.refresh",
-        "title": "Git Network Live: Refresh",
+        "title": "Refresh",
         "category": "Git Network Live"
       },
       {
         "command": "gitNetworkLive.reload",
-        "title": "Git Network Live: Reload Webview",
+        "title": "Reload Webview",
         "category": "Git Network Live"
       }
     ],
@@ -64,12 +96,14 @@
           "type": "number",
           "default": 250,
           "minimum": 1,
+          "maximum": 5000,
           "description": "Number of commits loaded when the network graph first opens."
         },
         "gitNetworkLive.loadMoreStep": {
           "type": "number",
           "default": 250,
           "minimum": 1,
+          "maximum": 5000,
           "description": "Number of commits loaded by each 'Load more' action."
         },
         "gitNetworkLive.autoFetchIntervalSeconds": {
@@ -98,7 +132,26 @@
           "enum": [
             "auto",
             "github-dark",
-            "github-light"
+            "github-light",
+            "tokyo-night",
+            "catppuccin-mocha",
+            "nord",
+            "dracula",
+            "gruvbox-dark",
+            "solarized-light",
+            "high-contrast"
+          ],
+          "enumDescriptions": [
+            "Follow active VS Code color theme automatically",
+            "GitHub Dark palette",
+            "GitHub Light palette",
+            "Tokyo Night palette",
+            "Catppuccin Mocha palette",
+            "Nord Arctic palette",
+            "Dracula palette",
+            "Gruvbox Dark warm retro palette",
+            "Solarized Light palette",
+            "WCAG AAA High Contrast palette"
           ],
           "default": "auto",
           "description": "Color theme for the network graph."
@@ -131,7 +184,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "package": "npm run build && npx @vscode/vsce package --allow-missing-repository"
+    "test:coverage": "vitest run --coverage",
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies"
   },
   "dependencies": {
     "preact": "^10.25.4"

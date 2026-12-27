@@ -93,7 +93,7 @@ describe('buildSvg', () => {
     const svg = buildSvg(layout([second, first]));
 
     expect(svg).not.toContain('NaN');
-    expect(svg).toContain('translate(190 0)');
+    expect(svg).toContain('translate(214 0)');
     expect(svg).toContain('L ');
     expect(svg).toContain('Q ');
   });

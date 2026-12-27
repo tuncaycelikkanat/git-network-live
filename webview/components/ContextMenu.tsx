@@ -19,8 +19,8 @@ export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, o
   const menuRef = useRef<HTMLDivElement>(null);
   const isDetached = currentBranch === null;
   const canMerge = !isDetached && targetRef !== currentBranch;
-  const left = Math.min(Math.max(8, x), window.innerWidth - 252);
-  const top = Math.min(Math.max(8, y), window.innerHeight - 300);
+  const left = Math.max(8, Math.min(x, window.innerWidth - 252));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 300));
 
   useEffect(() => {
     const items = () =>

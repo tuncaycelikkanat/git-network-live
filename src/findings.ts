@@ -18,6 +18,28 @@ export type RuleId =
   | 'large-blob'
   | 'conflict-forecast';
 
+export const VALID_RULE_IDS: readonly RuleId[] = [
+  'clock-skew',
+  'empty-commit',
+  'noop-merge',
+  'identity-split',
+  'behind-stale',
+  'upstream-gone',
+  'merged-not-deleted',
+  'content-integrated',
+  'case-collision',
+  'secret-like-path',
+  'large-blob',
+  'conflict-forecast',
+] as const;
+
+export const DEEP_RULE_IDS: readonly RuleId[] = [
+  'case-collision',
+  'secret-like-path',
+  'large-blob',
+  'conflict-forecast',
+] as const;
+
 export interface RepoProfile {
   name: 'gitflow' | 'trunk' | 'unknown';
   confidence: Confidence;
@@ -65,6 +87,7 @@ export interface RefSnapshot {
 export interface RepoSnapshot {
   repoRoot: string;
   defaultBranch: string | null;
+  defaultSha?: string | null;
   branch: string | null;
   commits: RawCommit[];
   totalCommits: number;
@@ -117,18 +140,42 @@ const DEFAULT_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 const DEFAULT_STALE_DAYS = 30;
 const DEFAULT_BEHIND_THRESHOLD = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BIDI_AND_ZW_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF]/g;
+const FORMAT_AND_TAG_RE = /[\p{Cf}\u0080-\u009F\u{E0000}-\u{E007F}]/gu;
 
 function stripAnsiEscape(value: string): string {
   let out = '';
   let i = 0;
   while (i < value.length) {
-    if (value.charCodeAt(i) === 0x1b && value[i + 1] === '[') {
-      i += 2;
-      while (i < value.length) {
-        const ch = value.charCodeAt(i++);
-        if ((ch >= 0x41 && ch <= 0x5a) || (ch >= 0x61 && ch <= 0x7a)) break;
+    if (value.charCodeAt(i) === 0x1b) {
+      const next = value[i + 1];
+      if (next === '[') {
+        // CSI sequence: ESC [ ... final byte 0x40-0x7E
+        i += 2;
+        while (i < value.length) {
+          const ch = value.charCodeAt(i++);
+          if (ch >= 0x40 && ch <= 0x7e) break;
+        }
+        continue;
       }
+      if (next === ']' || next === 'P' || next === 'X' || next === '^' || next === '_') {
+        // OSC / DCS / SOS / PM / APC terminated by BEL (0x07) or ST (ESC \)
+        i += 2;
+        while (i < value.length) {
+          const ch = value.charCodeAt(i);
+          if (ch === 0x07) {
+            i += 1;
+            break;
+          }
+          if (ch === 0x1b && value[i + 1] === '\\') {
+            i += 2;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      // Two-byte escape sequence or bare ESC
+      i += next !== undefined && value.charCodeAt(i + 1) >= 0x20 && value.charCodeAt(i + 1) <= 0x7e ? 2 : 1;
       continue;
     }
     out += value[i++];
@@ -137,11 +184,11 @@ function stripAnsiEscape(value: string): string {
 }
 
 /**
- * Strip control chars, ANSI escape sequences, bidi overrides, and zero-width chars,
- * then truncate untrusted git strings to protect AI agents from prompt injection.
+ * Strip control chars, ANSI/OSC/C1 escape sequences, Unicode format/bidi/tag chars,
+ * then truncate untrusted git strings safely to protect AI agents from prompt injection.
  */
 export function sanitizeUntrusted(value: string, maxLen = 80): string {
-  const withoutAnsi = stripAnsiEscape(value ?? '').replace(BIDI_AND_ZW_RE, '');
+  const withoutAnsi = stripAnsiEscape(value ?? '').replace(FORMAT_AND_TAG_RE, '');
   let cleaned = '';
   for (let i = 0; i < withoutAnsi.length; i += 1) {
     const code = withoutAnsi.charCodeAt(i);
@@ -152,26 +199,31 @@ export function sanitizeUntrusted(value: string, maxLen = 80): string {
     }
   }
   const collapsed = cleaned.replace(/\s+/g, ' ').trim();
-  if (collapsed.length <= maxLen) return collapsed;
-  return `${collapsed.slice(0, maxLen - 1)}…`;
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxLen) return collapsed;
+  return `${chars.slice(0, Math.max(0, maxLen - 1)).join('')}…`;
 }
 
 export function stableFindingId(rule: RuleId, keys: string[]): string {
-  const normalized = [...keys].sort().join('|');
-  const digest = createHash('sha256').update(`${rule}:${normalized}`).digest('hex').slice(0, 6);
+  const normalized = JSON.stringify([...keys].sort());
+  const digest = createHash('sha256').update(`${rule}:${normalized}`).digest('hex').slice(0, 12);
   return `f-${digest}`;
 }
 
 function foldForSimilarity(value: string): string {
   return value
     .trim()
+    .replace(/İ/g, 'i')
+    .replace(/I/g, 'i')
+    .replace(/ı/g, 'i')
     .toLowerCase()
     .replace(/ğ/g, 'g')
     .replace(/ü/g, 'u')
     .replace(/ş/g, 's')
-    .replace(/ı/g, 'i')
     .replace(/ö/g, 'o')
     .replace(/ç/g, 'c')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ');
 }
 
@@ -184,7 +236,7 @@ function identityCompareKey(name: string): string {
 
 function parseNoreplyEmail(email: string): string | null {
   const match = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i.exec(email.trim());
-  return match ? foldForSimilarity(match[1]) : null;
+  return match ? identityCompareKey(match[1]) : null;
 }
 
 function isProtectedOrRelease(name: string, defaultBranch: string | null): boolean {
@@ -324,37 +376,59 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
     }
     return curr;
   };
-  const union = (a: number, b: number): void => {
+
+  const reasonsByRoot = new Map<number, Set<string>>();
+  const unionWithReason = (a: number, b: number, reason: string) => {
     const ra = find(a);
     const rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
+    if (ra !== rb) {
+      parent[rb] = ra;
+      const merged = reasonsByRoot.get(ra) ?? new Set<string>();
+      const moved = reasonsByRoot.get(rb);
+      if (moved) {
+        for (const r of moved) merged.add(r);
+        reasonsByRoot.delete(rb);
+      }
+      merged.add(reason);
+      reasonsByRoot.set(ra, merged);
+    } else {
+      const set = reasonsByRoot.get(ra) ?? new Set<string>();
+      set.add(reason);
+      reasonsByRoot.set(ra, set);
+    }
   };
 
-  const reasons = new Map<string, Set<string>>();
-  const addReason = (i: number, j: number, reason: string) => {
-    union(i, j);
-    const key = i < j ? `${i}:${j}` : `${j}:${i}`;
-    const set = reasons.get(key) ?? new Set<string>();
-    set.add(reason);
-    reasons.set(key, set);
-  };
+  // O(P) bucket-indexed union-find across email, folded alphanumeric name, and GitHub noreply handle.
+  const firstByEmail = new Map<string, number>();
+  const firstByNameKey = new Map<string, number>();
+  const firstByNoreply = new Map<string, number>();
 
   for (let i = 0; i < pairs.length; i += 1) {
-    const pi = pairs[i];
-    const ki = identityCompareKey(pi.name);
-    const noreplyI = parseNoreplyEmail(pi.email);
-    for (let j = i + 1; j < pairs.length; j += 1) {
-      const pj = pairs[j];
-      const kj = identityCompareKey(pj.name);
-      const noreplyJ = parseNoreplyEmail(pj.email);
+    const p = pairs[i];
+    if (p.email) {
+      const prev = firstByEmail.get(p.email);
+      if (prev !== undefined) unionWithReason(prev, i, 'same_email');
+      else firstByEmail.set(p.email, i);
+    }
+    const nameKey = identityCompareKey(p.name);
+    if (nameKey.length >= 4) {
+      const prev = firstByNameKey.get(nameKey);
+      if (prev !== undefined) unionWithReason(prev, i, 'similar_name');
+      else firstByNameKey.set(nameKey, i);
+    }
+    const noreply = parseNoreplyEmail(p.email);
+    if (noreply && noreply.length >= 2) {
+      const prev = firstByNoreply.get(noreply);
+      if (prev !== undefined) unionWithReason(prev, i, 'noreply_match');
+      else firstByNoreply.set(noreply, i);
+    }
+  }
 
-      if (pi.email && pi.email === pj.email) {
-        addReason(i, j, 'same_email');
-      } else if (ki.length >= 4 && ki === kj) {
-        addReason(i, j, 'similar_name');
-      } else if ((noreplyI && kj && noreplyI === kj) || (noreplyJ && ki && noreplyJ === ki)) {
-        addReason(i, j, 'noreply_match');
-      }
+  // Link noreply handles to matching folded display names in O(P).
+  for (const [handle, idx] of firstByNoreply) {
+    const nameMatch = firstByNameKey.get(handle);
+    if (nameMatch !== undefined && nameMatch !== idx) {
+      unionWithReason(nameMatch, idx, 'noreply_match');
     }
   }
 
@@ -367,22 +441,17 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
   }
 
   const findings: Finding[] = [];
-  for (const indices of groups.values()) {
+  for (const [root, indices] of groups) {
     if (indices.length < 2) continue;
     const totalCommits = indices.reduce((sum, idx) => sum + pairs[idx].count, 0);
     const idKeys = indices.map((idx) => `${pairs[idx].name}<${pairs[idx].email}>`);
-    const groupReasons = new Set<string>();
-    for (let a = 0; a < indices.length; a += 1) {
-      for (let b = a + 1; b < indices.length; b += 1) {
-        const key = indices[a] < indices[b] ? `${indices[a]}:${indices[b]}` : `${indices[b]}:${indices[a]}`;
-        const r = reasons.get(key);
-        if (r) for (const item of r) groupReasons.add(item);
-      }
-    }
+    const groupReasons = reasonsByRoot.get(root) ?? new Set<string>(['similar_name']);
     const evidence: FindingEvidence[] = Array.from(groupReasons)
       .sort()
       .map((fact) => ({ fact, count: totalCommits }));
-    const names = Array.from(new Set(indices.map((idx) => sanitizeUntrusted(pairs[idx].name)))).sort();
+    const names = Array.from(new Set(indices.map((idx) => sanitizeUntrusted(pairs[idx].name))))
+      .sort()
+      .slice(0, 8);
 
     findings.push({
       id: stableFindingId('identity-split', idKeys),
@@ -403,14 +472,21 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
   return findings;
 }
 
-function checkRefHealth(snapshot: RepoSnapshot, staleDays: number, behindThreshold: number): Finding[] {
+function checkRefHealth(
+  snapshot: RepoSnapshot,
+  staleDays: number,
+  behindThreshold: number,
+  disabled: Set<RuleId>,
+): Finding[] {
   const findings: Finding[] = [];
   const staleMs = staleDays * DAY_MS;
+  const checkGone = !disabled.has('upstream-gone');
+  const checkStale = !disabled.has('behind-stale');
 
   for (const ref of snapshot.refs) {
     if (ref.kind !== 'local') continue;
 
-    if (ref.track && ref.track.includes('gone')) {
+    if (checkGone && ref.track && ref.track.includes('gone')) {
       findings.push({
         id: stableFindingId('upstream-gone', [ref.name, ref.sha]),
         rule: 'upstream-gone',
@@ -428,10 +504,11 @@ function checkRefHealth(snapshot: RepoSnapshot, staleDays: number, behindThresho
       });
     }
 
-    if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
+    if (!checkStale || isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
 
-    const ageDays = Math.floor((snapshot.nowMs - ref.committerDate) / DAY_MS);
-    const isStale = snapshot.nowMs - ref.committerDate >= staleMs;
+    const hasValidDate = Number.isFinite(ref.committerDate) && ref.committerDate > 0;
+    const ageDays = hasValidDate ? Math.floor((snapshot.nowMs - ref.committerDate) / DAY_MS) : 0;
+    const isStale = hasValidDate && snapshot.nowMs - ref.committerDate >= staleMs;
     const isBehind = ref.behind !== undefined && ref.behind >= behindThreshold;
 
     if (isStale || isBehind) {
@@ -465,17 +542,30 @@ function checkRefHealth(snapshot: RepoSnapshot, staleDays: number, behindThresho
   return findings;
 }
 
-function checkBranchIntegration(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>): Finding[] {
-  if (!snapshot.defaultBranch) return [];
+function checkBranchIntegration(
+  snapshot: RepoSnapshot,
+  bySha: Map<string, RawCommit>,
+): { findings: Finding[]; skipped: SkippedRule[] } {
+  if (!snapshot.defaultBranch) return { findings: [], skipped: [] };
   const defaultRef =
     snapshot.refs.find((r) => r.kind === 'local' && r.name === snapshot.defaultBranch) ??
     snapshot.refs.find((r) => r.kind === 'remote' && r.name === `origin/${snapshot.defaultBranch}`);
-  if (!defaultRef) return [];
+  const defaultSha = snapshot.defaultSha ?? defaultRef?.sha ?? null;
+  if (!defaultSha) return { findings: [], skipped: [] };
+  if (!bySha.has(defaultSha)) {
+    return {
+      findings: [],
+      skipped: [
+        { rule: 'merged-not-deleted', why: 'default_outside_window' },
+        { rule: 'content-integrated', why: 'default_outside_window' },
+      ],
+    };
+  }
 
   // Iterative BFS from default branch tip to collect reachable SHAs and their trees (O(V+E)).
   const reachable = new Set<string>();
   const defaultTrees = new Set<string>();
-  const queue: string[] = [defaultRef.sha];
+  const queue: string[] = [defaultSha];
   while (queue.length > 0) {
     const sha = queue.pop()!;
     if (reachable.has(sha)) continue;
@@ -493,7 +583,10 @@ function checkBranchIntegration(snapshot: RepoSnapshot, bySha: Map<string, RawCo
     if (ref.kind !== 'local') continue;
     if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
 
-    if (reachable.has(ref.sha)) {
+    // Freshly checked-out active branch sitting at the exact default tip is work-in-progress, not stale.
+    if (ref.name === snapshot.branch && ref.sha === defaultSha) continue;
+
+    if (reachable.has(ref.sha) || ref.ahead === 0) {
       findings.push({
         id: stableFindingId('merged-not-deleted', [ref.name, ref.sha]),
         rule: 'merged-not-deleted',
@@ -514,6 +607,20 @@ function checkBranchIntegration(snapshot: RepoSnapshot, bySha: Map<string, RawCo
 
     const tipCommit = bySha.get(ref.sha);
     if (tipCommit?.tree && defaultTrees.has(tipCommit.tree)) {
+      // Guard against empty or self-reverted branches whose tree still matches their branch point on default.
+      let mergeBaseTree: string | undefined;
+      let cursor: RawCommit | undefined = tipCommit;
+      const seen = new Set<string>();
+      while (cursor && !seen.has(cursor.sha)) {
+        seen.add(cursor.sha);
+        if (reachable.has(cursor.sha)) {
+          mergeBaseTree = cursor.tree;
+          break;
+        }
+        cursor = cursor.parents[0] ? bySha.get(cursor.parents[0]) : undefined;
+      }
+      if (mergeBaseTree && tipCommit.tree === mergeBaseTree) continue;
+
       findings.push({
         id: stableFindingId('content-integrated', [ref.name, ref.sha]),
         rule: 'content-integrated',
@@ -531,7 +638,7 @@ function checkBranchIntegration(snapshot: RepoSnapshot, bySha: Map<string, RawCo
       });
     }
   }
-  return findings;
+  return { findings, skipped: [] };
 }
 
 export function detectProfile(snapshot: RepoSnapshot): RepoProfile {
@@ -539,12 +646,18 @@ export function detectProfile(snapshot: RepoSnapshot): RepoProfile {
   const hasMain =
     localRefs.some((r) => r.name === 'main' || r.name === 'master') ||
     snapshot.refs.some((r) => r.kind === 'remote' && (r.name === 'origin/main' || r.name === 'origin/master'));
-  const developRef =
-    localRefs.find((r) => r.name === 'develop') ??
-    snapshot.refs.find((r) => r.kind === 'remote' && r.name === 'origin/develop');
+  const developCandidates = snapshot.refs.filter(
+    (r) => (r.kind === 'local' && r.name === 'develop') || (r.kind === 'remote' && r.name === 'origin/develop'),
+  );
+  const developRef = developCandidates.sort((a, b) => b.committerDate - a.committerDate)[0];
 
   const ninetyDaysMs = 90 * DAY_MS;
-  if (hasMain && developRef && snapshot.nowMs - developRef.committerDate <= ninetyDaysMs) {
+  const developActive =
+    developRef !== undefined &&
+    developRef.committerDate > 0 &&
+    snapshot.nowMs - developRef.committerDate <= ninetyDaysMs;
+
+  if (hasMain && developActive) {
     const why = ['main/master present', 'develop active within 90d'];
     if (localRefs.some((r) => r.name.startsWith('release/') || r.name.startsWith('hotfix/'))) {
       why.push('release/hotfix branches present');
@@ -555,6 +668,7 @@ export function detectProfile(snapshot: RepoSnapshot): RepoProfile {
   if (snapshot.defaultBranch && snapshot.commits.length > 0) {
     const why = [`default branch ${sanitizeUntrusted(snapshot.defaultBranch, 40)} present`];
     if (!developRef) why.push('no develop branch');
+    else if (!hasMain) why.push('no main/master branch');
     else why.push('develop inactive >90d');
     return { name: 'trunk', confidence: 'likely', why };
   }
@@ -603,25 +717,30 @@ export function analyzeSnapshot(
     findings.push(...checkIdentitySplits(snapshot));
   }
 
-  if (snapshot.aheadBehindSupported === false) {
+  if (snapshot.aheadBehindSupported === false && !disabled.has('behind-stale')) {
     skipped.push({ rule: 'behind-stale:ahead-behind', why: 'git_version_lt_2_41' });
   }
-  if (!disabled.has('behind-stale')) {
+  if (!disabled.has('behind-stale') || !disabled.has('upstream-gone')) {
     findings.push(
       ...checkRefHealth(
         snapshot,
         options.staleDays ?? DEFAULT_STALE_DAYS,
         options.behindThreshold ?? DEFAULT_BEHIND_THRESHOLD,
+        disabled,
       ),
     );
   }
 
   if (snapshot.shallow) {
-    skipped.push({ rule: 'merged-not-deleted', why: 'shallow_clone' });
-    skipped.push({ rule: 'content-integrated', why: 'shallow_clone' });
+    if (!disabled.has('merged-not-deleted')) skipped.push({ rule: 'merged-not-deleted', why: 'shallow_clone' });
+    if (!disabled.has('content-integrated')) skipped.push({ rule: 'content-integrated', why: 'shallow_clone' });
   } else if (!disabled.has('merged-not-deleted') || !disabled.has('content-integrated')) {
-    for (const f of checkBranchIntegration(snapshot, bySha)) {
+    const integration = checkBranchIntegration(snapshot, bySha);
+    for (const f of integration.findings) {
       if (!disabled.has(f.rule)) findings.push(f);
+    }
+    for (const s of integration.skipped) {
+      if (!disabled.has(s.rule as RuleId)) skipped.push(s);
     }
   }
 
@@ -639,7 +758,7 @@ export function buildHealthReport(snapshot: RepoSnapshot, findings: Finding[], s
       commits: snapshot.commits.length,
       total: snapshot.totalCommits,
       shallow: snapshot.shallow,
-      default_branch: snapshot.defaultBranch,
+      default_branch: snapshot.defaultBranch ? sanitizeUntrusted(snapshot.defaultBranch, 80) : null,
       fetched_at: snapshot.fetchedAt ?? null,
     },
     profile: detectProfile(snapshot),

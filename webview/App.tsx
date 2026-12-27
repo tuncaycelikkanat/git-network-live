@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Commit, ExtensionSettings, FileChange, HostToWebview, Viewport, WebviewToHost } from '../src/types';
+import type {
+  Commit,
+  ExtensionSettings,
+  FileChange,
+  HostThemeKind,
+  HostToWebview,
+  ThemePreference,
+  Viewport,
+  WebviewToHost,
+} from '../src/types';
 import { buildGraphLayout, type LayoutCommit, type LayoutMode } from '../src/graphLayout';
 import { Toolbar, type AuthorOption, type LabelMode } from './components/Toolbar';
 import { NetworkCanvas } from './NetworkCanvas';
@@ -10,6 +19,7 @@ import { ContextMenu, type ContextAction } from './components/ContextMenu';
 import { FindingsPanel } from './components/FindingsPanel';
 import type { Finding } from '../src/findings';
 import { buildSvg, exportPng } from './export';
+import { applyThemeToDocument, normalizeThemePreference, resolveEffectiveTheme } from './theme';
 import { blobToBase64, formatDate, initials } from './utils';
 
 interface VsCodeApi {
@@ -31,12 +41,6 @@ interface ContextMenuState {
   y: number;
   commit: Commit;
   targetRef: string;
-}
-
-function resolveTheme(preference: ExtensionSettings['theme']): 'dark' | 'light' {
-  if (preference === 'github-dark' || preference === 'dark') return 'dark';
-  if (preference === 'github-light' || preference === 'light') return 'light';
-  return document.body.classList.contains('vscode-light') ? 'light' : 'dark';
 }
 
 export function App() {
@@ -89,13 +93,22 @@ export function App() {
   const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
   const [focusToken, setFocusToken] = useState(0);
   const [fitToken, setFitToken] = useState(1);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [themePreference, setThemePreference] = useState<ThemePreference>('auto');
+  const [hostThemeKind, setHostThemeKind] = useState<HostThemeKind | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const initialFocusDone = useRef(false);
 
   const selectedShaRef = useRef<string | null>(null);
   const commitsRef = useRef<Commit[]>([]);
   const compareRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
+  const filesRef = useRef<FileChange[] | null>(null);
+  const compareFilesRef = useRef<FileChange[] | null>(null);
+
+  const resolvedTheme = useMemo(
+    () => resolveEffectiveTheme(themePreference, hostThemeKind),
+    [themePreference, hostThemeKind],
+  );
+  const isDarkTheme = resolvedTheme.isDark;
 
   useEffect(() => {
     commitsRef.current = commits;
@@ -109,6 +122,14 @@ export function App() {
     compareRef.current = { a: compareA, b: compareB };
   }, [compareA, compareB]);
 
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  useEffect(() => {
+    compareFilesRef.current = compareFiles;
+  }, [compareFiles]);
+
   const showToast = useCallback((message: string, level: Toast['level'] = 'info') => {
     setToast({ id: Date.now(), message, level });
   }, []);
@@ -120,9 +141,8 @@ export function App() {
   }, [toast]);
 
   useEffect(() => {
-    document.body.dataset.theme = theme;
-    document.body.classList.toggle('theme-light', theme === 'light');
-  }, [theme]);
+    applyThemeToDocument(themePreference, hostThemeKind);
+  }, [themePreference, hostThemeKind]);
 
   useEffect(() => {
     document.body.classList.toggle('is-fullscreen', fullscreen);
@@ -142,7 +162,8 @@ export function App() {
           setHeadSha(message.data.headSha);
           setCurrentBranch(message.data.branch);
           setLastUpdate(Date.now());
-          setTheme(resolveTheme(message.config.theme));
+          setThemePreference(normalizeThemePreference(message.config.theme));
+          setHostThemeKind(message.config.hostThemeKind);
           setLoadingMore(false);
           setFocusToken((token) => token + 1);
           break;
@@ -154,7 +175,8 @@ export function App() {
           setHeadSha(message.data.headSha);
           setCurrentBranch(message.data.branch);
           setLastUpdate(Date.now());
-          setTheme(resolveTheme(message.config.theme));
+          setThemePreference(normalizeThemePreference(message.config.theme));
+          setHostThemeKind(message.config.hostThemeKind);
           setLoadingMore(false);
           if (message.appended) {
             setCommits((previous) => {
@@ -199,8 +221,10 @@ export function App() {
           break;
         case 'error':
           setLoadingMore(false);
-          if (selectedShaRef.current && !files) setFilesError(message.message);
-          if (compareRef.current.a && compareRef.current.b && !compareFiles) setCompareError(message.message);
+          if (selectedShaRef.current && !filesRef.current) setFilesError(message.message);
+          if (compareRef.current.a && compareRef.current.b && !compareFilesRef.current) {
+            setCompareError(message.message);
+          }
           showToast(message.message, 'error');
           break;
       }
@@ -220,13 +244,13 @@ export function App() {
         map.set(commit.authorKey, {
           key: commit.authorKey,
           name: commit.authorName,
-          color: theme === 'dark' ? commit.authorColor : commit.authorColorLight,
+          color: isDarkTheme ? commit.authorColor : commit.authorColorLight,
           count: 1,
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [commits, theme]);
+  }, [commits, isDarkTheme]);
 
   const branches = useMemo(() => {
     const set = new Set<string>();
@@ -414,6 +438,7 @@ export function App() {
 
   const selectCommit = useCallback(
     (sha: string, metaKey: boolean) => {
+      setShowFindings(false);
       if (metaKey) {
         if (compareA === sha) {
           setCompareA(null);
@@ -488,6 +513,7 @@ export function App() {
           break;
         case 'compareHead':
           if (!headSha) break;
+          setShowFindings(false);
           setSelectedSha(null);
           setFiles(null);
           setFilesError(null);
@@ -516,27 +542,44 @@ export function App() {
     [contextMenu, headSha, post, showToast],
   );
 
+  const handleThemeChange = useCallback(
+    (nextTheme: ThemePreference) => {
+      setThemePreference(nextTheme);
+      post({ type: 'setTheme', theme: nextTheme });
+    },
+    [post],
+  );
+
   const handleExportSvg = useCallback(async () => {
     try {
-      const svg = buildSvg(layout, { dark: theme === 'dark' });
+      const svg = buildSvg(layout, {
+        dark: isDarkTheme,
+        palette: resolvedTheme.palette,
+        showTags,
+        labelMode,
+      });
       const filename = `git-network-${new Date().toISOString().slice(0, 10)}.svg`;
       const data = await blobToBase64(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
       post({ type: 'exportSvg', filename, svg: data });
     } catch (error) {
       showToast(`SVG export failed: ${(error as Error).message}`, 'error');
     }
-  }, [layout, post, showToast, theme]);
+  }, [layout, post, showToast, isDarkTheme, resolvedTheme.palette, showTags, labelMode]);
 
   const handleExportPng = useCallback(async () => {
     try {
-      const blob = await exportPng(layout, 2, theme === 'dark');
+      const blob = await exportPng(layout, 2, isDarkTheme, {
+        palette: resolvedTheme.palette,
+        showTags,
+        labelMode,
+      });
       const filename = `git-network-${new Date().toISOString().slice(0, 10)}.png`;
       const data = await blobToBase64(blob);
       post({ type: 'exportPng', filename, png: data });
     } catch (error) {
       showToast(`PNG export failed: ${(error as Error).message}`, 'error');
     }
-  }, [layout, post, showToast, theme]);
+  }, [layout, post, showToast, isDarkTheme, resolvedTheme.palette, showTags, labelMode]);
 
   const toggleAuthor = useCallback((key: string) => {
     setAuthorFilter((current) => {
@@ -668,6 +711,8 @@ export function App() {
             return next;
           });
         }}
+        themePreference={themePreference}
+        onThemeChange={handleThemeChange}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
       />
@@ -677,30 +722,29 @@ export function App() {
           <aside className="owners" aria-label="Authors">
             <div className="owners-header">
               <span>Authors</span>
-              <span className="owners-header-count">{layout.lanes.length}</span>
+              <span className="owners-header-count">{authors.length}</span>
             </div>
             <div className="owners-list">
-              {layout.lanes.map((lane) => {
-                const avatarColor = theme === 'dark' ? lane.color : lane.colorLight;
+              {authors.map((author) => {
                 return (
                   <button
-                    key={lane.key}
+                    key={author.key}
                     type="button"
-                    className={`owner-item ${authorFilter.has(lane.key) ? 'active' : ''}`}
-                    onClick={() => toggleAuthor(lane.key)}
-                    onMouseEnter={() => setHighlightedAuthor(lane.key)}
+                    className={`owner-item ${authorFilter.has(author.key) ? 'active' : ''}`}
+                    onClick={() => toggleAuthor(author.key)}
+                    onMouseEnter={() => setHighlightedAuthor(author.key)}
                     onMouseLeave={() => setHighlightedAuthor(null)}
-                    title={`Filter by ${lane.name}`}
+                    title={`Filter by ${author.name}`}
                   >
-                    <span className="owner-avatar" style={{ borderColor: avatarColor, color: avatarColor }}>
-                      {initials(lane.name)}
+                    <span className="owner-avatar" style={{ borderColor: author.color, color: author.color }}>
+                      {initials(author.name)}
                     </span>
-                    <span className="owner-name">{lane.name}</span>
-                    <span className="owner-count">{lane.commitCount}</span>
+                    <span className="owner-name">{author.name}</span>
+                    <span className="owner-count">{author.count}</span>
                   </button>
                 );
               })}
-              {layout.lanes.length === 0 && <div className="owners-empty muted">No authors</div>}
+              {authors.length === 0 && <div className="owners-empty muted">No authors</div>}
             </div>
           </aside>
         )}
@@ -728,7 +772,8 @@ export function App() {
             highlightedAuthor={highlightedAuthor}
             labelMode={labelMode}
             showTags={showTags}
-            dark={theme === 'dark'}
+            dark={isDarkTheme}
+            palette={resolvedTheme.palette}
             onHover={handleHover}
             onSelect={selectCommit}
             onContextMenu={openContextMenu}
@@ -748,7 +793,8 @@ export function App() {
               layout={layout}
               viewport={viewport}
               viewSize={canvasSize}
-              dark={theme === 'dark'}
+              dark={isDarkTheme}
+              palette={resolvedTheme.palette}
               loadedCommits={loadedCommits}
               totalCommits={totalCommits}
               onViewportChange={updateViewport}
@@ -789,7 +835,7 @@ export function App() {
         />
       ) : null}
 
-      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} dark={theme === 'dark'} />
+      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} dark={isDarkTheme} />
 
       {contextMenu && currentCommit ? (
         <ContextMenu
