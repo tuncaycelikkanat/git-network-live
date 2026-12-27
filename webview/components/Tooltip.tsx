@@ -21,8 +21,8 @@ function extractBody(message: string, subject: string): string {
 
 export function Tooltip({ commit, x, y, dark = true }: TooltipProps) {
   if (!commit) return null;
-  const left = Math.min(Math.max(8, x + 16), window.innerWidth - 336);
-  const top = Math.min(Math.max(8, y + 16), window.innerHeight - 240);
+  const left = Math.max(8, Math.min(x + 16, window.innerWidth - 336));
+  const top = Math.max(8, Math.min(y + 16, window.innerHeight - 240));
   const authorColor = dark ? commit.authorColor : commit.authorColorLight;
   const body = extractBody(commit.message, commit.subject);
   const extraRefs = commit.refs.length > 2 ? commit.refs.length - 2 : 0;

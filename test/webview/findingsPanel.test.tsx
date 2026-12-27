@@ -33,17 +33,24 @@ const sampleFindings: Finding[] = [
 describe('isWebviewToHost runtime IPC guard', () => {
   it('accepts valid messages and rejects malformed or unknown payloads', () => {
     expect(isWebviewToHost({ type: 'ready' })).toBe(true);
+    expect(isWebviewToHost({ type: 'setTheme', theme: 'tokyo-night' })).toBe(true);
     expect(isWebviewToHost({ type: 'loadCommitFiles', sha: 'abc12345' })).toBe(true);
-    expect(isWebviewToHost({ type: 'openDiff', a: '1', b: '2', path: 'x.ts', title: 'diff' })).toBe(true);
+    expect(isWebviewToHost({ type: 'openDiff', a: '1111111', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);
+    expect(isWebviewToHost({ type: 'openDiff', a: '', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);
     expect(isWebviewToHost({ type: 'suppressFinding', id: 'f-111111' })).toBe(true);
-    expect(isWebviewToHost({ type: 'unsuppressFinding', id: 'f-111111' })).toBe(true);
+    expect(isWebviewToHost({ type: 'unsuppressFinding', id: 'f-111111abcdef' })).toBe(true);
 
     expect(isWebviewToHost(null)).toBe(false);
     expect(isWebviewToHost('ready')).toBe(false);
     expect(isWebviewToHost({ type: 'unknown' })).toBe(false);
+    expect(isWebviewToHost({ type: 'setTheme', theme: 'not-a-theme' })).toBe(false);
     expect(isWebviewToHost({ type: 'loadCommitFiles', sha: 123 })).toBe(false);
     expect(isWebviewToHost({ type: 'suppressFinding' })).toBe(false);
-    expect(isWebviewToHost({ type: 'openDiff', a: '1', b: '2', path: 'x.ts', title: 'd', oldPath: 42 })).toBe(false);
+    expect(isWebviewToHost({ type: 'suppressFinding', id: 'evil-id' })).toBe(false);
+    expect(isWebviewToHost({ type: 'openDiff', a: '1', b: '2', path: 'x.ts', title: 'd' })).toBe(false);
+    expect(
+      isWebviewToHost({ type: 'openDiff', a: '1111111', b: '2222222', path: 'x.ts', title: 'd', oldPath: 42 }),
+    ).toBe(false);
   });
 });
 

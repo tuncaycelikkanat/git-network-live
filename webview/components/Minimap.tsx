@@ -3,7 +3,7 @@ import { useMemo, useRef } from 'preact/hooks';
 import type { JSX } from 'preact';
 import type { GraphLayout } from '../../src/graphLayout';
 import type { Viewport } from '../../src/types';
-import { getGraphPalette } from '../theme';
+import { getGraphPalette, type GraphPalette } from '../theme';
 import { clamp, clampViewportToBounds } from '../utils';
 
 interface MinimapProps {
@@ -11,6 +11,7 @@ interface MinimapProps {
   viewport: Viewport;
   viewSize: { width: number; height: number };
   dark?: boolean;
+  palette?: GraphPalette;
   loadedCommits?: number;
   totalCommits?: number;
   onViewportChange: (viewport: Viewport) => void;
@@ -21,12 +22,13 @@ export const Minimap = memo(function Minimap({
   viewport,
   viewSize,
   dark = true,
+  palette: customPalette,
   loadedCommits,
   totalCommits,
   onViewportChange,
 }: MinimapProps) {
   const dragging = useRef(false);
-  const palette = getGraphPalette(dark);
+  const palette = customPalette ?? getGraphPalette(dark);
   const padX = 32;
   const padY = 18;
   const vbX = -padX;
@@ -41,7 +43,48 @@ export const Minimap = memo(function Minimap({
     height: viewSize.height / viewport.k,
   };
 
-  const nodes = useMemo(() => Array.from(layout.nodes.values()), [layout]);
+  const staticLayer = useMemo(() => {
+    const nodes = Array.from(layout.nodes.values());
+    return (
+      <>
+        {layout.rails.map((rail) => (
+          <line
+            key={`mr-${rail.index}`}
+            x1={0}
+            y1={rail.y}
+            x2={Math.max(layout.width, 320)}
+            y2={rail.y}
+            stroke={palette.railGuide}
+            stroke-width="1"
+          />
+        ))}
+
+        {layout.edges.map((edge) => (
+          <path
+            key={`${edge.from}-${edge.to}`}
+            d={edge.path}
+            fill="none"
+            stroke={dark ? edge.color : edge.colorLight}
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            opacity="0.72"
+          />
+        ))}
+
+        {nodes.map((node) => (
+          <circle
+            key={node.sha}
+            cx={node.x}
+            cy={node.y}
+            r={node.isMerge ? 5.5 : 4}
+            fill={dark ? node.color : node.colorLight}
+            opacity="0.95"
+          />
+        ))}
+      </>
+    );
+  }, [layout, dark, palette.railGuide]);
 
   const updateFromEvent = (event: JSX.TargetedPointerEvent<SVGSVGElement>) => {
     const svg = event.currentTarget;
@@ -73,7 +116,6 @@ export const Minimap = memo(function Minimap({
     );
   };
 
-  const vpFill = dark ? 'rgba(88, 166, 255, 0.14)' : 'rgba(11, 92, 173, 0.12)';
   const countText =
     loadedCommits !== undefined && totalCommits !== undefined
       ? `${loadedCommits}/${totalCommits} · ${Math.round(viewport.k * 100)}%`
@@ -113,50 +155,14 @@ export const Minimap = memo(function Minimap({
         }}
       >
         <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="transparent" />
-
-        {layout.rails.map((rail) => (
-          <line
-            key={`mr-${rail.index}`}
-            x1={0}
-            y1={rail.y}
-            x2={Math.max(layout.width, 320)}
-            y2={rail.y}
-            stroke={palette.railGuide}
-            stroke-width="1"
-          />
-        ))}
-
-        {layout.edges.map((edge) => (
-          <path
-            key={`${edge.from}-${edge.to}`}
-            d={edge.path}
-            fill="none"
-            stroke={dark ? edge.color : edge.colorLight}
-            stroke-width="2.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            opacity="0.72"
-          />
-        ))}
-
-        {nodes.map((node) => (
-          <circle
-            key={node.sha}
-            cx={node.x}
-            cy={node.y}
-            r={node.isMerge ? 5.5 : 4}
-            fill={dark ? node.color : node.colorLight}
-            opacity="0.95"
-          />
-        ))}
-
+        {staticLayer}
         <rect
           x={world.x}
           y={world.y}
           width={Math.max(18, world.width)}
           height={Math.max(18, world.height)}
           rx="4"
-          fill={vpFill}
+          fill={palette.minimapViewportFill}
           stroke={palette.accent}
           stroke-width="2"
           vector-effect="non-scaling-stroke"

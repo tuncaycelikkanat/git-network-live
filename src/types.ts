@@ -1,5 +1,24 @@
 import type { Finding } from './findings';
 
+export const BUILTIN_THEME_IDS = [
+  'github-dark',
+  'github-light',
+  'tokyo-night',
+  'catppuccin-mocha',
+  'nord',
+  'dracula',
+  'gruvbox-dark',
+  'solarized-light',
+  'high-contrast',
+] as const;
+
+export type BuiltinThemeId = (typeof BUILTIN_THEME_IDS)[number];
+export type ThemePreference = 'auto' | BuiltinThemeId;
+export type HostThemeKind = 'dark' | 'light' | 'high-contrast' | 'high-contrast-light';
+
+export const VALID_THEME_PREFERENCES: readonly ThemePreference[] = ['auto', ...BUILTIN_THEME_IDS] as const;
+const VALID_THEME_SET = new Set<string>(VALID_THEME_PREFERENCES);
+
 export interface Author {
   /** Stable identity key (email or generated name key). */
   key: string;
@@ -90,7 +109,8 @@ export interface ExtensionSettings {
   showRemoteRefs: boolean;
   dedupeTrackingRefs: boolean;
   autoOpen: boolean;
-  theme: 'auto' | 'github-dark' | 'github-light' | 'dark' | 'light';
+  theme: ThemePreference | 'dark' | 'light';
+  hostThemeKind?: HostThemeKind;
   authorColors: Record<string, string>;
   authorAliases: Record<string, string>;
 }
@@ -101,9 +121,7 @@ export type WebviewToHost =
   | { type: 'refresh' }
   | { type: 'fetch' }
   | { type: 'toggleFullscreen' }
-  | { type: 'select'; sha: string }
-  | { type: 'clearSelection' }
-  | { type: 'compare'; sha: string }
+  | { type: 'setTheme'; theme: ThemePreference }
   | { type: 'loadCommitFiles'; sha: string }
   | { type: 'loadCompareFiles'; a: string; b: string }
   | { type: 'openDiff'; a: string; b: string; path: string; oldPath?: string; title: string }
@@ -116,11 +134,17 @@ export type WebviewToHost =
   | { type: 'suppressFinding'; id: string }
   | { type: 'unsuppressFinding'; id: string };
 
-const isStr = (v: unknown): v is string => typeof v === 'string';
-const isOptStr = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+const FINDING_ID_RE = /^f-[0-9a-f]{6,16}$/i;
+const MAX_EXPORT_PAYLOAD_CHARS = 25_000_000;
+
+const isSafeStr = (v: unknown, maxLen: number): v is string =>
+  typeof v === 'string' && v.length <= maxLen && !v.includes('\0');
+const isNonEmptyStr = (v: unknown, maxLen: number): v is string => isSafeStr(v, maxLen) && v.trim().length > 0;
+const isSha = (v: unknown): v is string => isNonEmptyStr(v, 64) && SHA_RE.test(v);
 
 export function isWebviewToHost(value: unknown): value is WebviewToHost {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const msg = value as Record<string, unknown>;
   switch (msg.type) {
     case 'ready':
@@ -128,30 +152,36 @@ export function isWebviewToHost(value: unknown): value is WebviewToHost {
     case 'refresh':
     case 'fetch':
     case 'toggleFullscreen':
-    case 'clearSelection':
       return true;
-    case 'select':
-    case 'compare':
+    case 'setTheme':
+      return typeof msg.theme === 'string' && VALID_THEME_SET.has(msg.theme);
     case 'loadCommitFiles':
+      return isNonEmptyStr(msg.sha, 128);
     case 'cherryPick':
-      return isStr(msg.sha);
+      return isSha(msg.sha);
     case 'loadCompareFiles':
-      return isStr(msg.a) && isStr(msg.b);
+      return isNonEmptyStr(msg.a, 128) && isNonEmptyStr(msg.b, 128);
     case 'openDiff':
-      return isStr(msg.a) && isStr(msg.b) && isStr(msg.path) && isStr(msg.title) && isOptStr(msg.oldPath);
+      return (
+        (msg.a === '' || isSha(msg.a)) &&
+        (msg.b === '' || isSha(msg.b)) &&
+        isNonEmptyStr(msg.path, 4096) &&
+        isSafeStr(msg.title, 512) &&
+        (msg.oldPath === undefined || isNonEmptyStr(msg.oldPath, 4096))
+      );
     case 'checkout':
-      return isStr(msg.ref);
+      return isNonEmptyStr(msg.ref, 512);
     case 'createBranch':
-      return isStr(msg.startSha) && isOptStr(msg.name);
+      return isSha(msg.startSha) && (msg.name === undefined || isSafeStr(msg.name, 256));
     case 'merge':
-      return isStr(msg.branch);
+      return isNonEmptyStr(msg.branch, 512);
     case 'exportSvg':
-      return isStr(msg.filename) && isStr(msg.svg);
+      return isNonEmptyStr(msg.filename, 256) && isNonEmptyStr(msg.svg, MAX_EXPORT_PAYLOAD_CHARS);
     case 'exportPng':
-      return isStr(msg.filename) && isStr(msg.png);
+      return isNonEmptyStr(msg.filename, 256) && isNonEmptyStr(msg.png, MAX_EXPORT_PAYLOAD_CHARS);
     case 'suppressFinding':
     case 'unsuppressFinding':
-      return isStr(msg.id);
+      return isNonEmptyStr(msg.id, 64) && FINDING_ID_RE.test(msg.id);
     default:
       return false;
   }

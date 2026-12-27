@@ -5,7 +5,7 @@ import type { GraphLayout, LayoutNode } from '../src/graphLayout';
 import type { Viewport } from '../src/types';
 import type { LabelMode } from './components/Toolbar';
 import { MinusIcon, PlusIcon } from './components/Icons';
-import { estimateBadgeLength, getGraphPalette, GRAPH_FONT_FAMILY } from './theme';
+import { estimateBadgeLength, getGraphPalette, GRAPH_FONT_FAMILY, type GraphPalette } from './theme';
 import { clamp, clampViewportToBounds, initials } from './utils';
 
 interface NetworkCanvasProps {
@@ -19,6 +19,7 @@ interface NetworkCanvasProps {
   labelMode?: LabelMode;
   showTags?: boolean;
   dark?: boolean;
+  palette?: GraphPalette;
   onHover: (sha: string | null, x: number, y: number) => void;
   onSelect: (sha: string, metaKey: boolean) => void;
   onContextMenu: (sha: string, x: number, y: number) => void;
@@ -45,6 +46,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   labelMode = 'on',
   showTags = true,
   dark = true,
+  palette: customPalette,
   onHover,
   onSelect,
   onContextMenu,
@@ -65,7 +67,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const [dragging, setDragging] = useState(false);
   const [hoveredSha, setHoveredSha] = useState<string | null>(null);
 
-  const palette = getGraphPalette(dark);
+  const palette = customPalette ?? getGraphPalette(dark);
   const didInitialFitRef = useRef(false);
   const lastLayoutKeyRef = useRef('');
   const lastFullscreenRef = useRef(fullscreen);
@@ -112,7 +114,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   useEffect(() => {
     if (size.width === 0 || size.height === 0) return;
     if (layout.nodes.size === 0) return;
-    const layoutKey = `${layout.mode}:${layout.nodes.size}`;
+    const layoutKey = layout.mode;
     const modeChanged = lastLayoutKeyRef.current !== '' && lastLayoutKeyRef.current !== layoutKey;
     const fullscreenChanged = lastFullscreenRef.current !== fullscreen;
     lastLayoutKeyRef.current = layoutKey;
@@ -124,7 +126,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [fullscreen, layout, size, applyFit]);
+  }, [fullscreen, layout.mode, layout.nodes.size, size, applyFit]);
 
   const clampViewport = useCallback(
     (next: Viewport): Viewport => clampViewportToBounds(next, { width: layout.width, height: layout.height }, size, 48),
@@ -155,24 +157,32 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
   const isVisible = useCallback(
     (node: LayoutNode) =>
-      node.x + 48 >= visible.x &&
-      node.x - 48 <= visible.x + visible.width &&
-      node.y + 120 >= visible.y &&
-      node.y - 48 <= visible.y + visible.height,
+      node.x + 80 >= visible.x &&
+      node.x - 80 <= visible.x + visible.width &&
+      node.y + 220 >= visible.y &&
+      node.y - 220 <= visible.y + visible.height,
     [visible],
   );
 
   const visibleNodes = useMemo(() => Array.from(layout.nodes.values()).filter(isVisible), [layout, isVisible]);
 
-  const visibleEdges = useMemo(
-    () =>
-      layout.edges.filter((edge) => {
-        const from = layout.nodes.get(edge.from);
-        const to = layout.nodes.get(edge.to);
-        return (from ? isVisible(from) : false) || (to ? isVisible(to) : false);
-      }),
-    [layout, isVisible],
-  );
+  // AABB intersection ensures long straight/merge/fork edges stay visible even when both endpoints are offscreen.
+  const visibleEdges = useMemo(() => {
+    const visLeft = visible.x - 32;
+    const visRight = visible.x + visible.width + 32;
+    const visTop = visible.y - 32;
+    const visBottom = visible.y + visible.height + 32;
+    return layout.edges.filter((edge) => {
+      const from = layout.nodes.get(edge.from);
+      const to = layout.nodes.get(edge.to);
+      if (!from || !to) return false;
+      const minX = Math.min(from.x, to.x);
+      const maxX = Math.max(from.x, to.x);
+      const minY = Math.min(from.y, to.y);
+      const maxY = Math.max(from.y, to.y);
+      return maxX >= visLeft && minX <= visRight && maxY >= visTop && minY <= visBottom;
+    });
+  }, [layout, visible]);
 
   const markerIds = useMemo(() => {
     const ids = new Map<string, number>();
@@ -434,7 +444,6 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
                   if (labelMode === 'hover') {
                     const hasTag = displayRefs.some((ref) => node.refKinds?.[ref] === 'tag');
-                    const isHovered = hoveredSha === node.sha;
                     const pipY = hangUp ? -(nodeRadius + 6) : nodeRadius + 6;
                     return (
                       <g>
@@ -446,40 +455,6 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                         ) : (
                           <circle cx="0" cy={pipY} r="2.75" fill={railColor} />
                         )}
-                        {isHovered &&
-                          displayRefs.slice(0, 3).map((ref, index) => {
-                            const isTag = node.refKinds?.[ref] === 'tag';
-                            const { display, pillLength } = estimateBadgeLength(ref);
-                            const yPos =
-                              (hangUp ? -(nodeRadius + 24) : nodeRadius + 16) + index * 20 * (hangUp ? -1 : 1);
-                            const fill = isTag ? palette.tagBg : palette.badgeBg;
-                            const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
-                            const fg = isTag ? palette.tagFg : palette.badgeFg;
-                            return (
-                              <g key={`hv-${ref}-${index}`} transform={`translate(0, ${yPos})`} pointer-events="none">
-                                <rect
-                                  x={-pillLength / 2}
-                                  y="-9"
-                                  width={pillLength}
-                                  height="18"
-                                  rx="4"
-                                  fill={fill}
-                                  stroke={stroke}
-                                />
-                                <text
-                                  x="0"
-                                  y="0"
-                                  text-anchor="middle"
-                                  dominant-baseline="central"
-                                  font-size="9.5"
-                                  font-weight="500"
-                                  fill={fg}
-                                >
-                                  {display}
-                                </text>
-                              </g>
-                            );
-                          })}
                       </g>
                     );
                   }
@@ -567,7 +542,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
                                   nodeRadius +
                                   6 +
                                   Math.max(...displayRefs.slice(0, 2).map((r) => estimateBadgeLength(r).pillLength)) +
-                                  12
+                                  18
                                 )
                               : nodeRadius +
                                 6 +
@@ -605,6 +580,61 @@ export const NetworkCanvas = memo(function NetworkCanvas({
               </g>
             );
           })}
+
+          {labelMode === 'hover' &&
+            hoveredSha &&
+            (() => {
+              const node = layout.nodes.get(hoveredSha);
+              if (!node) return null;
+              const displayRefs = showTags ? node.refs : node.refs.filter((ref) => node.refKinds?.[ref] !== 'tag');
+              if (displayRefs.length === 0) return null;
+              const hangUp = layout.mode === 'branch' && node.railIndex === 0;
+              const nodeRadius = showInitials || selectedSha === node.sha ? 10 : 5.5;
+              return (
+                <g pointer-events="none">
+                  {displayRefs.slice(0, 4).map((ref, index) => {
+                    const isTag = node.refKinds?.[ref] === 'tag';
+                    const { display, pillLength } = estimateBadgeLength(ref);
+                    const rawX = node.x;
+                    const minX = visible.x + pillLength / 2 + 8;
+                    const maxX = visible.x + visible.width - pillLength / 2 - 8;
+                    const clampedX = minX <= maxX ? clamp(rawX, minX, maxX) : rawX;
+                    const rawY =
+                      node.y + (hangUp ? -(nodeRadius + 24) : nodeRadius + 18) + index * 20 * (hangUp ? -1 : 1);
+                    const minY = visible.y + 12;
+                    const maxY = visible.y + visible.height - 12;
+                    const clampedY = minY <= maxY ? clamp(rawY, minY, maxY) : rawY;
+                    const fill = isTag ? palette.tagBg : palette.badgeBg;
+                    const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
+                    const fg = isTag ? palette.tagFg : palette.badgeFg;
+                    return (
+                      <g key={`hv-overlay-${ref}-${index}`} transform={`translate(${clampedX}, ${clampedY})`}>
+                        <rect
+                          x={-pillLength / 2}
+                          y="-9"
+                          width={pillLength}
+                          height="18"
+                          rx="4"
+                          fill={fill}
+                          stroke={stroke}
+                        />
+                        <text
+                          x="0"
+                          y="0"
+                          text-anchor="middle"
+                          dominant-baseline="central"
+                          font-size="9.5"
+                          font-weight="500"
+                          fill={fg}
+                        >
+                          {display}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
         </svg>
 
         <div

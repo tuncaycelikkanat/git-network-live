@@ -33,11 +33,11 @@ const renderCanvas = (layout: GraphLayout, overrides: Partial<Parameters<typeof 
     onContextMenu: vi.fn(),
     hasMore: true,
     loadingMore: false,
-    loadedCommits: 1,
-    totalCommits: 1,
     onLoadMore: vi.fn(),
     onSizeChange,
     focusToken: 0,
+    fitToken: 0,
+    fullscreen: false,
     ...overrides,
   };
   const view = render(<NetworkCanvas {...props} />);
@@ -154,11 +154,11 @@ describe('NetworkCanvas interactions', () => {
         onContextMenu={vi.fn()}
         hasMore={false}
         loadingMore={false}
-        loadedCommits={2}
-        totalCommits={2}
         onLoadMore={vi.fn()}
         onSizeChange={vi.fn()}
         focusToken={1}
+        fitToken={0}
+        fullscreen={false}
       />,
     );
 
@@ -222,11 +222,23 @@ describe('NetworkCanvas interactions', () => {
     const graph = buildGraphLayout([]);
     const { container, onViewportChange } = renderCanvas(graph, {
       hasMore: false,
-      loadedCommits: 0,
-      totalCommits: 0,
     });
     expect(container.querySelector('.canvas-empty')?.textContent).toContain('No commits to display');
     expect(container.querySelector('.canvas-footer')).toBeNull();
     expect(onViewportChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps long edges visible via AABB culling when both endpoints are offscreen', () => {
+    const c1 = layoutCommit({ sha: '1'.repeat(40), date: 1_000 });
+    const c2 = layoutCommit({ sha: '2'.repeat(40), parents: [c1.sha], date: 2_000 });
+    const graph = buildGraphLayout([c2, c1]);
+    // Stretch c1 far left and c2 far right of the [0..900] viewport
+    graph.nodes.get(c1.sha)!.x = -1200;
+    graph.nodes.get(c2.sha)!.x = 2400;
+    graph.edges[0].path = 'M -1190 32 L 2390 32';
+
+    const { container } = renderCanvas(graph, { viewport: { x: 0, y: 0, k: 1 } });
+    expect(container.querySelectorAll('[data-node]')).toHaveLength(0);
+    expect(container.querySelectorAll('path[marker-end]')).toHaveLength(1);
   });
 });

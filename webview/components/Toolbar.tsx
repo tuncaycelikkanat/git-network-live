@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { LayoutMode } from '../../src/graphLayout';
+import type { ThemePreference } from '../../src/types';
+import { THEME_CHOICES } from '../theme';
 import {
   AlertIcon,
   ArrowRightEndIcon,
@@ -10,6 +12,7 @@ import {
   FilterIcon,
   MapIcon,
   MoreIcon,
+  PaletteIcon,
   RefreshIcon,
   SearchIcon,
   SidebarIcon,
@@ -66,6 +69,8 @@ export interface ToolbarProps {
   findingsWarnCount?: number;
   showFindings?: boolean;
   onToggleFindings?: () => void;
+  themePreference?: ThemePreference;
+  onThemeChange?: (theme: ThemePreference) => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -110,10 +115,12 @@ export function Toolbar({
   findingsWarnCount = 0,
   showFindings = false,
   onToggleFindings,
+  themePreference = 'auto',
+  onThemeChange,
   fullscreen = false,
   onToggleFullscreen,
 }: ToolbarProps) {
-  const [openMenu, setOpenMenu] = useState<'view' | 'more' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'theme' | 'view' | 'more' | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   const filterCount = authorFilter.size + branchFilter.size + (dateFrom || dateTo ? 1 : 0);
@@ -146,7 +153,7 @@ export function Toolbar({
     };
   }, [showFilters, openMenu, onCloseFilters]);
 
-  const toggleMenu = (menu: 'view' | 'more') => {
+  const toggleMenu = (menu: 'theme' | 'view' | 'more') => {
     if (showFilters) onCloseFilters?.();
     setOpenMenu((prev) => (prev === menu ? null : menu));
   };
@@ -223,7 +230,7 @@ export function Toolbar({
           }}
         >
           <FilterIcon />
-          <span>Filters</span>
+          <span className="btn-label">Filters</span>
           {filterCount > 0 && <span className="count-badge">{filterCount}</span>}
         </button>
 
@@ -313,13 +320,57 @@ export function Toolbar({
 
       <button type="button" className="btn" onClick={onFetch} title="Fetch all remotes and prune">
         <RefreshIcon />
-        <span>Fetch</span>
+        <span className="btn-label">Fetch</span>
       </button>
 
       <button type="button" className="btn" onClick={onFocusLatest} title="Jump to latest commit (0)">
         <ArrowRightEndIcon />
-        <span>Latest</span>
+        <span className="btn-label">Latest</span>
       </button>
+
+      {onThemeChange && (
+        <div className="popover-anchor">
+          <button
+            type="button"
+            className={`btn icon-only ${openMenu === 'theme' ? 'active' : ''}`}
+            aria-expanded={openMenu === 'theme'}
+            aria-label="Color theme"
+            title="Switch color theme"
+            onClick={() => toggleMenu('theme')}
+          >
+            <PaletteIcon />
+          </button>
+
+          {openMenu === 'theme' && (
+            <div className="popover-menu theme-menu" role="menu" aria-label="Color themes">
+              <div className="popover-section-label">Theme</div>
+              {THEME_CHOICES.map((choice) => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={themePreference === choice.id}
+                  className="popover-item"
+                  onClick={() => {
+                    onThemeChange(choice.id);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span className="popover-item-left">
+                    <span className="theme-swatches" aria-hidden="true">
+                      {choice.swatches.map((hex, idx) => (
+                        <span key={idx} className="theme-swatch" style={{ background: hex }} />
+                      ))}
+                    </span>
+                    <span>{choice.label}</span>
+                  </span>
+                  {themePreference === choice.id && <CheckIcon />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="popover-anchor">
         <button

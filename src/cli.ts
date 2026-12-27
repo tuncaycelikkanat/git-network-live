@@ -5,36 +5,42 @@ import {
   meetsSeverity,
   paginateFindings,
   sortFindings,
+  VALID_RULE_IDS,
   type Severity,
 } from './findings';
 import { runDeepScan } from './deepScan';
 import { collectRepoSnapshot } from './snapshotCollector';
-import { startMcpStdioServer } from './mcp';
+import { getPackageVersion, startMcpStdioServer } from './mcpServer';
 
 const VALID_SEVERITIES = new Set<Severity>(['info', 'warn', 'error']);
+const VALID_RULE_SET = new Set<string>(VALID_RULE_IDS);
 
 function parseSeverity(value: string | undefined, flag: string): Severity | undefined {
-  if (!value) return undefined;
+  if (value === undefined) return undefined;
   if (!VALID_SEVERITIES.has(value as Severity)) {
     throw new Error(`Invalid ${flag}: "${value}" (expected info, warn, or error)`);
   }
   return value as Severity;
 }
 
-function parseIntFlag(value: string | undefined, flag: string, fallback: number): number {
+function parsePositiveIntFlag(value: string | undefined, flag: string, fallback: number, max = 100_000): number {
   if (value === undefined) return fallback;
-  const n = Number.parseInt(value, 10);
-  if (!Number.isFinite(n) || n <= 0) {
+  if (!/^\d+$/.test(value)) {
     throw new Error(`Invalid ${flag}: "${value}" (expected positive integer)`);
+  }
+  const n = Number.parseInt(value, 10);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > max) {
+    throw new Error(`Invalid ${flag}: "${value}" (expected integer between 1 and ${max})`);
   }
   return n;
 }
 
 const HELP_TEXT = `Usage:
   git-network-live health   [--repo .] [--limit 2000] [--deep] [--json] [--fail-on warn|error]
-  git-network-live findings [--repo .] [--limit 20] [--deep] [--min-severity info|warn|error] [--rule id] [--cursor c] [--json] [--fail-on warn|error]
-  git-network-live explain  <finding-id> [--repo .] [--limit 2000] [--json]
-  git-network-live mcp      Start read-only MCP server over stdio
+  git-network-live findings [--repo .] [--limit 20] [--scan-limit 2000] [--deep] [--min-severity info|warn|error] [--rule id] [--cursor c] [--json] [--fail-on warn|error]
+  git-network-live explain  <finding-id> [--repo .] [--limit 2000] [--deep] [--json]
+  git-network-live mcp      [--allow-root <dir>] Start read-only MCP server over stdio
+  git-network-live --version
 
 Exit codes:
   0  OK (no findings above --fail-on threshold)
@@ -59,10 +65,13 @@ export async function runCli(
         json: { type: 'boolean', default: false },
         deep: { type: 'boolean', default: false },
         limit: { type: 'string' },
+        'scan-limit': { type: 'string' },
         'min-severity': { type: 'string' },
         rule: { type: 'string' },
         cursor: { type: 'string' },
         'fail-on': { type: 'string' },
+        'allow-root': { type: 'string', multiple: true },
+        version: { type: 'boolean', short: 'v', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
     });
@@ -77,12 +86,20 @@ export async function runCli(
     json: boolean;
     deep: boolean;
     limit?: string;
+    'scan-limit'?: string;
     'min-severity'?: string;
     rule?: string;
     cursor?: string;
     'fail-on'?: string;
+    'allow-root'?: string[];
+    version: boolean;
     help: boolean;
   };
+
+  if (values.version) {
+    io.out(getPackageVersion());
+    return 0;
+  }
 
   if (values.help || parsed.positionals.length === 0) {
     io.out(HELP_TEXT);
@@ -91,7 +108,8 @@ export async function runCli(
 
   const [command, arg1] = parsed.positionals;
   if (command === 'mcp') {
-    startMcpStdioServer();
+    const allowRoots = values['allow-root'] && values['allow-root'].length > 0 ? values['allow-root'] : [process.cwd()];
+    await startMcpStdioServer({ allowRoots });
     return 0;
   }
   if (command !== 'health' && command !== 'findings' && command !== 'explain') {
@@ -104,12 +122,22 @@ export async function runCli(
     const failOn = parseSeverity(values['fail-on'], '--fail-on');
     const minSeverity = parseSeverity(values['min-severity'], '--min-severity');
 
+    if (values.rule !== undefined && !VALID_RULE_SET.has(values.rule)) {
+      throw new Error(`Unknown --rule: "${values.rule}" (valid: ${VALID_RULE_IDS.join(', ')})`);
+    }
+    if (values.cursor !== undefined && !/^\d+$/.test(values.cursor)) {
+      throw new Error(`Invalid --cursor: "${values.cursor}" (expected non-negative integer)`);
+    }
+
     if (command === 'explain' && !arg1) {
       io.err('Missing <finding-id> argument for explain');
       return 2;
     }
 
-    const scanLimit = command === 'findings' ? 2000 : parseIntFlag(values.limit, '--limit', 2000);
+    const scanLimit =
+      command === 'findings'
+        ? parsePositiveIntFlag(values['scan-limit'], '--scan-limit', 2000, 10_000)
+        : parsePositiveIntFlag(values.limit, '--limit', 2000, 10_000);
     const snapshot = await collectRepoSnapshot(values.repo, { limit: scanLimit });
     const base = analyzeSnapshot(snapshot);
     let findings = base.findings;
@@ -119,7 +147,7 @@ export async function runCli(
       findings = sortFindings([...findings, ...deep.findings]);
       skipped = [...skipped, ...deep.skipped];
     } else {
-      skipped = [...skipped, { rule: 'conflict-forecast', why: 'opt_in' }];
+      skipped = [...skipped, { rule: 'tree-scan', why: 'opt_in' }, { rule: 'conflict-forecast', why: 'opt_in' }];
     }
 
     if (command === 'health') {
@@ -135,7 +163,12 @@ export async function runCli(
     }
 
     if (command === 'findings') {
-      const pageLimit = parseIntFlag(values.limit, '--limit', 20);
+      const pageLimit = parsePositiveIntFlag(values.limit, '--limit', 20, 100);
+      const allFiltered = paginateFindings(findings, {
+        minSeverity,
+        rule: values.rule,
+        limit: Math.max(1, findings.length),
+      });
       const page = paginateFindings(findings, {
         minSeverity,
         rule: values.rule,
@@ -151,13 +184,14 @@ export async function runCli(
           io.out(`[${f.sev}] ${f.id} ${f.rule} (${f.conf}): ${f.summary}`);
         }
       }
-      return failOn && meetsSeverity(page.items, failOn) ? 1 : 0;
+      return failOn && meetsSeverity(allFiltered.items, failOn) ? 1 : 0;
     }
 
     // explain
     const match = findings.find((f) => f.id === arg1);
     if (!match) {
-      io.err(`Finding not found: ${arg1}`);
+      const hint = values.deep ? '' : ' (if this is a deep-scan finding, re-run with --deep)';
+      io.err(`Finding not found: ${arg1}${hint}`);
       return 2;
     }
     if (values.json) {

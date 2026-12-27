@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default [
   {
-    ignores: ['out/**', 'webview/dist/**', 'node_modules/**', '*.vsix'],
+    ignores: ['out/**', 'webview/dist/**', 'node_modules/**', 'coverage/**', '*.vsix'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -19,6 +19,46 @@ export default [
         },
       ],
       '@typescript-eslint/no-explicit-any': 'off',
+    },
+  },
+  {
+    // Read-only core engine, CLI, and MCP server must never depend on VS Code host APIs.
+    files: [
+      'src/findings.ts',
+      'src/snapshotCollector.ts',
+      'src/deepScan.ts',
+      'src/cli.ts',
+      'src/mcp.ts',
+      'src/mcpServer.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'vscode',
+              message: 'Core analysis, CLI, and MCP modules must stay independent of VS Code.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Webview runs in a sandboxed browser context with no Node.js or VS Code host APIs.
+    files: ['webview/**/*.ts', 'webview/**/*.tsx'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'vscode', message: 'Webview cannot import vscode.' },
+            { name: 'child_process', message: 'Webview cannot import Node child_process.' },
+            { name: 'fs', message: 'Webview cannot import Node fs.' },
+          ],
+        },
+      ],
     },
   },
   {
