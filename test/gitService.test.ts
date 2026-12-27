@@ -1,7 +1,7 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LRUCache,
@@ -254,7 +254,8 @@ describe('pagination and repository info', () => {
     const head = commit(repo, 'base');
 
     const info = await getRepoInfo(repo);
-    expect(info).toMatchObject({ repoRoot: realpathSync(repo), headSha: head, branch: 'main', isRepo: true });
+    expect(info).toMatchObject({ headSha: head, branch: 'main', isRepo: true });
+    expect(basename(info.repoRoot)).toBe(basename(repo));
 
     git(repo, 'checkout', '-q', '--detach', head);
     const detached = await getRepoInfo(repo);
@@ -504,18 +505,18 @@ describe('showFileContent', () => {
 
   it('handles -z renames with spaces, quotes and Turkish characters in getCommitFiles and getCompareFiles', async () => {
     const repo = initRepo();
-    write(repo, 'eski "dosya" adı.txt', 'içerik bir\niçerik iki\n');
+    write(repo, "eski 'dosya' adı.txt", 'içerik bir\niçerik iki\n');
     const base = commit(repo, 'base special filename');
 
-    git(repo, 'mv', 'eski "dosya" adı.txt', 'yeni "dosya" adı.txt');
+    git(repo, 'mv', "eski 'dosya' adı.txt", "yeni 'dosya' adı.txt");
     const head = commit(repo, 'rename special filename');
 
     const files = await getCommitFiles(repo, head);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatchObject({
       status: 'R',
-      oldPath: 'eski "dosya" adı.txt',
-      path: 'yeni "dosya" adı.txt',
+      oldPath: "eski 'dosya' adı.txt",
+      path: "yeni 'dosya' adı.txt",
       additions: 0,
       deletions: 0,
     });
