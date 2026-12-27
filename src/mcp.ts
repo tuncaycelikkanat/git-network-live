@@ -1,5 +1,6 @@
 import { createInterface } from 'readline';
-import { analyzeSnapshot, buildHealthReport, paginateFindings, type Severity } from './findings';
+import { analyzeSnapshot, buildHealthReport, paginateFindings, sortFindings, type Severity } from './findings';
+import { runDeepScan } from './deepScan';
 import { collectRepoSnapshot } from './snapshotCollector';
 
 const SERVER_INFO = {
@@ -19,6 +20,7 @@ export const MCP_TOOLS = [
       properties: {
         repo: { type: 'string', description: 'Path to the Git repository (defaults to ".")' },
         limit: { type: 'integer', minimum: 1, maximum: 10000, description: 'Max commits to scan (default 2000)' },
+        deep: { type: 'boolean', description: 'Include tree scan and merge-tree conflict forecast (opt-in)' },
       },
       additionalProperties: false,
     },
@@ -111,8 +113,15 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       try {
         if (name === 'health') {
           const snapshot = await collectRepoSnapshot(repo, { limit: asLimit(args.limit, 2000) });
-          const { findings, skipped } = analyzeSnapshot(snapshot);
-          const report = buildHealthReport(snapshot, findings, skipped);
+          const base = analyzeSnapshot(snapshot);
+          const deep =
+            args.deep === true
+              ? await runDeepScan(snapshot, { includeConflictForecast: true })
+              : { findings: [], skipped: [{ rule: 'conflict-forecast', why: 'opt_in' }] };
+          const report = buildHealthReport(snapshot, sortFindings([...base.findings, ...deep.findings]), [
+            ...base.skipped,
+            ...deep.skipped,
+          ]);
           return {
             jsonrpc: '2.0',
             id,

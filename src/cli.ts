@@ -1,5 +1,13 @@
 import { parseArgs } from 'util';
-import { analyzeSnapshot, buildHealthReport, meetsSeverity, paginateFindings, type Severity } from './findings';
+import {
+  analyzeSnapshot,
+  buildHealthReport,
+  meetsSeverity,
+  paginateFindings,
+  sortFindings,
+  type Severity,
+} from './findings';
+import { runDeepScan } from './deepScan';
 import { collectRepoSnapshot } from './snapshotCollector';
 import { startMcpStdioServer } from './mcp';
 
@@ -23,8 +31,8 @@ function parseIntFlag(value: string | undefined, flag: string, fallback: number)
 }
 
 const HELP_TEXT = `Usage:
-  git-network-live health   [--repo .] [--limit 2000] [--json] [--fail-on warn|error]
-  git-network-live findings [--repo .] [--limit 20] [--min-severity info|warn|error] [--rule id] [--cursor c] [--json] [--fail-on warn|error]
+  git-network-live health   [--repo .] [--limit 2000] [--deep] [--json] [--fail-on warn|error]
+  git-network-live findings [--repo .] [--limit 20] [--deep] [--min-severity info|warn|error] [--rule id] [--cursor c] [--json] [--fail-on warn|error]
   git-network-live explain  <finding-id> [--repo .] [--limit 2000] [--json]
   git-network-live mcp      Start read-only MCP server over stdio
 
@@ -49,6 +57,7 @@ export async function runCli(
       options: {
         repo: { type: 'string', default: '.' },
         json: { type: 'boolean', default: false },
+        deep: { type: 'boolean', default: false },
         limit: { type: 'string' },
         'min-severity': { type: 'string' },
         rule: { type: 'string' },
@@ -66,6 +75,7 @@ export async function runCli(
   const values = parsed.values as {
     repo: string;
     json: boolean;
+    deep: boolean;
     limit?: string;
     'min-severity'?: string;
     rule?: string;
@@ -101,7 +111,16 @@ export async function runCli(
 
     const scanLimit = command === 'findings' ? 2000 : parseIntFlag(values.limit, '--limit', 2000);
     const snapshot = await collectRepoSnapshot(values.repo, { limit: scanLimit });
-    const { findings, skipped } = analyzeSnapshot(snapshot);
+    const base = analyzeSnapshot(snapshot);
+    let findings = base.findings;
+    let skipped = base.skipped;
+    if (values.deep) {
+      const deep = await runDeepScan(snapshot, { includeConflictForecast: true });
+      findings = sortFindings([...findings, ...deep.findings]);
+      skipped = [...skipped, ...deep.skipped];
+    } else {
+      skipped = [...skipped, { rule: 'conflict-forecast', why: 'opt_in' }];
+    }
 
     if (command === 'health') {
       const report = buildHealthReport(snapshot, findings, skipped);
