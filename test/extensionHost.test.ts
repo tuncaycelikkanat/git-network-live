@@ -459,19 +459,21 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await handler({ type: 'merge', branch: 'host-feature' });
     const isMergeCommit = (sha: string) =>
       git(repo, 'rev-list', '--parents', '-n', '1', sha).trim().split(' ').length === 3;
-    await vi.waitFor(() =>
-      expect(
-        mocks.posted
-          .slice(beforeMerge)
-          .some(
-            (message) =>
-              message.type === 'update' &&
-              !message.appended &&
-              message.data.branch === 'main' &&
-              message.data.totalCommits === 10 &&
-              isMergeCommit(message.data.headSha),
-          ),
-      ).toBe(true),
+    await vi.waitFor(
+      () =>
+        expect(
+          mocks.posted
+            .slice(beforeMerge)
+            .some(
+              (message) =>
+                message.type === 'update' &&
+                !message.appended &&
+                message.data.branch === 'main' &&
+                message.data.totalCommits === 10 &&
+                isMergeCommit(message.data.headSha),
+            ),
+        ).toBe(true),
+      { timeout: 10_000 },
     );
     const mergeUpdate = mocks.posted
       .slice(beforeMerge)

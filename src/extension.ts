@@ -632,14 +632,12 @@ async function runWrite(
   }
   const gen = sessionGen;
   writeInProgress = true;
+  let wrote = false;
   try {
     const choice = await vscode.window.showWarningMessage(title, { modal: true, detail }, 'Run');
     if (choice !== 'Run' || disposed || gen !== sessionGen || panelState?.repoRoot !== targetRepo) return;
     await action(targetRepo);
-    if (!disposed && gen === sessionGen && panelState?.repoRoot === targetRepo) {
-      await refresh(false);
-    }
-    vscode.window.setStatusBarMessage(`Git Network Live: ${success}`, 4000);
+    wrote = true;
   } catch (error) {
     if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
@@ -647,6 +645,12 @@ async function runWrite(
     panel?.webview.postMessage({ type: 'toast', message, level: 'error' });
   } finally {
     writeInProgress = false;
+  }
+  if (wrote) {
+    if (!disposed && gen === sessionGen && panelState?.repoRoot === targetRepo) {
+      await refresh(false);
+    }
+    vscode.window.setStatusBarMessage(`Git Network Live: ${success}`, 4000);
   }
 }
 
