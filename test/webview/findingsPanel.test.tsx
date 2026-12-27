@@ -99,6 +99,20 @@ describe('FindingsPanel', () => {
     fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Restore')!);
     expect(onUnsuppress).toHaveBeenCalledWith('f-111111');
 
+    // Re-rendering with empty suppressed set must automatically return to active findings (not stranded on empty muted view).
+    rerender(
+      <FindingsPanel
+        findings={sampleFindings}
+        suppressed={new Set()}
+        onClose={onClose}
+        onFocusSha={onFocusSha}
+        onSuppress={onSuppress}
+        onUnsuppress={onUnsuppress}
+      />,
+    );
+    expect(container.querySelectorAll('.finding-card')).toHaveLength(2);
+    expect(container.querySelector('.drawer-empty')).toBeNull();
+
     fireEvent.click(container.querySelector('.drawer .icon-button')!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });

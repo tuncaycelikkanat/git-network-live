@@ -42,7 +42,8 @@ export function FindingsPanel({
 
   const active = findings.filter((f) => !suppressed.has(f.id));
   const muted = findings.filter((f) => suppressed.has(f.id));
-  const visible = showMuted ? muted : active;
+  const effectiveShowMuted = showMuted && muted.length > 0;
+  const visible = effectiveShowMuted ? muted : active;
 
   return (
     <aside className="drawer" role="dialog" aria-label="Findings">
@@ -51,7 +52,7 @@ export function FindingsPanel({
           <div className="drawer-title">Findings ({active.length})</div>
           {muted.length > 0 && (
             <button type="button" className="findings-muted-toggle" onClick={() => setShowMuted((v) => !v)}>
-              {showMuted ? `Show active (${active.length})` : `Show muted (${muted.length})`}
+              {effectiveShowMuted ? `Show active (${active.length})` : `Show muted (${muted.length})`}
             </button>
           )}
         </div>
@@ -62,7 +63,7 @@ export function FindingsPanel({
 
       <div className="drawer-section flex-grow">
         {visible.length === 0 ? (
-          <div className="drawer-empty">{showMuted ? 'No muted findings' : 'No active findings'}</div>
+          <div className="drawer-empty">{effectiveShowMuted ? 'No muted findings' : 'No active findings'}</div>
         ) : (
           <div className="findings-list">
             {visible.map((finding) => {
@@ -90,7 +91,14 @@ export function FindingsPanel({
                     <button
                       type="button"
                       className="btn tiny"
-                      onClick={() => (isMuted ? onUnsuppress(finding.id) : onSuppress(finding.id))}
+                      onClick={() => {
+                        if (isMuted) {
+                          if (muted.length <= 1) setShowMuted(false);
+                          onUnsuppress(finding.id);
+                        } else {
+                          onSuppress(finding.id);
+                        }
+                      }}
                     >
                       {isMuted ? 'Restore' : 'Mute'}
                     </button>

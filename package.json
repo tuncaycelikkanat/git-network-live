@@ -2,9 +2,14 @@
   "name": "git-network-live",
   "displayName": "Git Network Live",
   "description": "Real-time, multi-author swimlane network graph, repository health analyzer, CLI, and read-only MCP server for any local Git repository.",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "license": "MIT",
-  "publisher": "tuncay",
+  "publisher": "tuncaycelikkanat",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0d1117",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/tuncaycelikkanat/git-network-live.git"
@@ -33,6 +38,8 @@
     "out/cli.js",
     "out/mcp.js",
     "webview/dist/**",
+    "media/icon.png",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
@@ -63,7 +70,8 @@
       {
         "command": "gitNetworkLive.open",
         "title": "Open Network Graph",
-        "category": "Git Network Live"
+        "category": "Git Network Live",
+        "icon": "$(git-merge)"
       },
       {
         "command": "gitNetworkLive.fetchAll",

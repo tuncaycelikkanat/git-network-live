@@ -30,6 +30,7 @@ interface NetworkCanvasProps {
   hasActiveFilters?: boolean;
   onSizeChange: (size: { width: number; height: number }) => void;
   focusToken: number;
+  focusTarget?: { sha: string; seq: number } | null;
   fitToken: number;
   fullscreen: boolean;
   loadMoreStep?: number;
@@ -57,6 +58,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   hasActiveFilters = false,
   onSizeChange,
   focusToken,
+  focusTarget = null,
   fitToken = 0,
   fullscreen,
   loadMoreStep = 250,
@@ -72,6 +74,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const lastLayoutKeyRef = useRef('');
   const lastFullscreenRef = useRef(fullscreen);
   const lastFocusTokenRef = useRef(focusToken);
+  const lastFocusTargetSeqRef = useRef(0);
 
   const applyFit = useCallback(() => {
     const padding = 48;
@@ -144,6 +147,17 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const y = size.height / 2 - latest.y;
     onViewportChange(clampViewport({ x, y, k }));
   }, [focusToken]);
+
+  useEffect(() => {
+    if (!focusTarget || focusTarget.seq === lastFocusTargetSeqRef.current) return;
+    lastFocusTargetSeqRef.current = focusTarget.seq;
+    const node = layout.nodes.get(focusTarget.sha);
+    if (!node) return;
+    const k = Math.max(viewport.k, 1);
+    const x = size.width / 2 - node.x * k;
+    const y = size.height / 2 - node.y * k;
+    onViewportChange(clampViewport({ x, y, k }));
+  }, [focusTarget]);
 
   const visible = useMemo(
     () => ({

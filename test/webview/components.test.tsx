@@ -632,13 +632,13 @@ describe('ContextMenu', () => {
     expect(disabledMerge.disabled).toBe(true);
   });
 
-  it('disables compare for a root merge commit and clamps the menu to the viewport', () => {
-    const rootMerge = commit({
+  it('disables compare when commit is already HEAD and clamps the menu to the viewport', () => {
+    const headCommit = commit({
       sha: '3333333333333333333333333333333333333333',
       parents: [],
       isMerge: true,
     });
-    const { container } = renderMenu({ commit: rootMerge, x: 900, y: 700 });
+    const { container } = renderMenu({ commit: headCommit, headSha: headCommit.sha, x: 900, y: 700 });
 
     const compare = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === 'Compare with HEAD',
@@ -647,6 +647,12 @@ describe('ContextMenu', () => {
 
     expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('left: 772px');
     expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('top: 468px');
+
+    const enabledRoot = renderMenu({ commit: headCommit, headSha: '4444444444444444444444444444444444444444' });
+    const enabledCompare = Array.from(enabledRoot.container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Compare with HEAD',
+    ) as HTMLButtonElement;
+    expect(enabledCompare.disabled).toBe(false);
   });
 
   it('supports keyboard navigation, disables merge/cherry-pick on detached HEAD and closes on outside click', () => {
