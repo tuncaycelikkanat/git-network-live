@@ -41,38 +41,15 @@
   --z-boot: 200;
 }
 
-body[data-theme='dark'] {
-  --bg: #0d1117;
-  --panel: #161b22;
-  --panel-2: #1c2129;
-  --fg: #c9d1d9;
-  --fg-strong: #f0f6fc;
-  --muted: #8b949e;
-  --border: #30363d;
-  --accent: #58a6ff;
-  --accent-fg: #0d1117;
-  --green: #3fb950;
-  --red: #ff7b72;
-  --yellow: #d29922;
-  --purple: #bc8cff;
-}
-
-body[data-theme='light'] {
-  --bg: #ffffff;
-  --panel: #f6f8fa;
-  --panel-2: #eaeef2;
-  --fg: #24292f;
-  --fg-strong: #1f2328;
-  --muted: #57606a;
-  --border: #d0d7de;
-  --accent: #0b5cad;
-  --accent-fg: #ffffff;
-  --green: #1b6e2c;
-  --red: #b3261e;
-  --yellow: #8a5a00;
-  --purple: #6b3fa0;
+body.theme-light {
   --shadow: 0 4px 16px rgba(31, 35, 40, 0.14);
   --shadow-drawer: -8px 0 24px rgba(31, 35, 40, 0.12);
+}
+
+body[data-theme='high-contrast'] {
+  --border-subtle: var(--border);
+  --shadow: 0 0 0 1px var(--border);
+  --shadow-drawer: -2px 0 0 var(--border);
 }
 
 * {
@@ -781,7 +758,7 @@ button {
 
 .drawer {
   position: fixed;
-  top: 0;
+  top: 42px;
   right: 0;
   bottom: 0;
   width: 400px;
@@ -1372,6 +1349,40 @@ button {
   align-items: center;
   gap: 6px;
   margin-top: 2px;
+}
+
+.theme-menu {
+  min-width: 224px;
+  max-height: min(72vh, 420px);
+  overflow: auto;
+}
+
+.theme-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.theme-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
+  flex: none;
+}
+
+@media (max-width: 720px) {
+  .toolbar .btn-label {
+    display: none;
+  }
+  .toolbar {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .search-wrap {
+    min-width: 90px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

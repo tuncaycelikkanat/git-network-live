@@ -54,9 +54,10 @@ describe('deepScan pure analyzers', () => {
       'c'.repeat(40) +
       '       -\tsubmodule\0';
     const entries = parseLsTreeZ(raw);
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toEqual({ sha: 'a'.repeat(40), size: 123, path: 'src/app.ts' });
-    expect(entries[1]).toEqual({ sha: 'b'.repeat(40), size: 6_000_000, path: 'assets/model.bin' });
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toEqual({ sha: 'a'.repeat(40), size: 123, path: 'src/app.ts', type: 'blob' });
+    expect(entries[1]).toEqual({ sha: 'b'.repeat(40), size: 6_000_000, path: 'assets/model.bin', type: 'blob' });
+    expect(entries[2]).toEqual({ sha: 'c'.repeat(40), size: 0, path: 'submodule', type: 'commit' });
   });
 
   it('detects case-insensitive path collisions', () => {

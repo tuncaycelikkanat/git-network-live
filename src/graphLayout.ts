@@ -386,17 +386,36 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
 
     const group = commitsByTime.get(time) ?? [];
     const bySha = new Map(group.map((commit) => [commit.sha, commit]));
-    const seen = new Set<string>();
+    const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = visited
     const ordered: string[] = [];
-    const visit = (sha: string) => {
-      if (seen.has(sha)) return;
-      const commit = bySha.get(sha);
-      if (!commit) return;
-      seen.add(sha);
-      commit.parents.forEach(visit);
-      ordered.push(sha);
-    };
-    group.forEach((commit) => visit(commit.sha));
+
+    // Iterative post-order DFS avoids stack overflow on large same-timestamp commit bursts.
+    for (const commit of group) {
+      if (state.has(commit.sha)) continue;
+      const stack: Array<{ sha: string; expanded: boolean }> = [{ sha: commit.sha, expanded: false }];
+      while (stack.length > 0) {
+        const frame = stack.pop()!;
+        const currentState = state.get(frame.sha);
+        if (frame.expanded) {
+          if (currentState !== 2) {
+            state.set(frame.sha, 2);
+            ordered.push(frame.sha);
+          }
+          continue;
+        }
+        if (currentState !== undefined) continue;
+        const item = bySha.get(frame.sha);
+        if (!item) continue;
+        state.set(frame.sha, 1);
+        stack.push({ sha: frame.sha, expanded: true });
+        for (let pIdx = item.parents.length - 1; pIdx >= 0; pIdx -= 1) {
+          const parentSha = item.parents[pIdx];
+          if (bySha.has(parentSha) && !state.has(parentSha)) {
+            stack.push({ sha: parentSha, expanded: false });
+          }
+        }
+      }
+    }
 
     ordered.forEach((sha, index) => {
       if (index > 0) cursorX += minSlot;
@@ -406,30 +425,46 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     previous = time;
   }
 
-  // Topological relaxation: real-world repos occasionally contain commits whose
-  // author timestamp is earlier than a parent (rebase, cherry-pick, skewed clock).
+  // O(V + E) Kahn topological relaxation: real-world repos occasionally contain commits
+  // whose author timestamp is earlier than a parent (rebase, cherry-pick, skewed clock).
   // Push any such child strictly past its parents so arrows always flow left -> right.
   const allShas = new Set(commits.map((c) => c.sha));
-  for (let pass = 0; pass < commits.length; pass += 1) {
-    let changed = false;
-    for (const commit of commits) {
-      let minChildX = xBySha.get(commit.sha) ?? 0;
-      for (const parentSha of commit.parents) {
-        if (!allShas.has(parentSha)) continue;
-        const parentX = xBySha.get(parentSha) ?? 0;
-        if (minChildX < parentX + minSlot) {
-          minChildX = parentX + minSlot;
-        }
-      }
-      if (minChildX > (xBySha.get(commit.sha) ?? 0)) {
-        xBySha.set(commit.sha, minChildX);
-        changed = true;
-      }
+  const childrenBySha = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
+  for (const commit of commits) {
+    let deg = 0;
+    for (const parentSha of commit.parents) {
+      if (!allShas.has(parentSha) || parentSha === commit.sha) continue;
+      deg += 1;
+      const list = childrenBySha.get(parentSha);
+      if (list) list.push(commit.sha);
+      else childrenBySha.set(parentSha, [commit.sha]);
     }
-    if (!changed) break;
+    inDegree.set(commit.sha, deg);
   }
 
-  const branchInfo = assignBranchRails(commits, xBySha);
+  const ready: string[] = [];
+  for (const commit of commits) {
+    if ((inDegree.get(commit.sha) ?? 0) === 0) ready.push(commit.sha);
+  }
+  let head = 0;
+  while (head < ready.length) {
+    const parentSha = ready[head++];
+    const parentX = xBySha.get(parentSha) ?? 0;
+    const children = childrenBySha.get(parentSha);
+    if (!children) continue;
+    for (const childSha of children) {
+      const currentChildX = xBySha.get(childSha) ?? 0;
+      if (currentChildX < parentX + minSlot) {
+        xBySha.set(childSha, parentX + minSlot);
+      }
+      const nextDeg = (inDegree.get(childSha) ?? 1) - 1;
+      inDegree.set(childSha, nextDeg);
+      if (nextDeg === 0) ready.push(childSha);
+    }
+  }
+
+  const branchInfo = mode === 'branch' ? assignBranchRails(commits, xBySha) : null;
 
   // Measure longest visible vertical badge so top/bottom padding fits exactly without clipping.
   const badgeHeightFor = (commit: LayoutCommit): number => {
@@ -445,22 +480,30 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   };
 
   let maxTopBadge = 0;
-  for (const commit of commits) {
-    if (mode === 'branch' && (branchInfo.railBySha.get(commit.sha) ?? 0) === 0) {
-      maxTopBadge = Math.max(maxTopBadge, badgeHeightFor(commit));
+  if (mode === 'branch' && branchInfo) {
+    for (const commit of commits) {
+      if ((branchInfo.railBySha.get(commit.sha) ?? 0) === 0) {
+        maxTopBadge = Math.max(maxTopBadge, badgeHeightFor(commit));
+      }
     }
   }
 
   // Compute Y coordinates & rails metadata based on layoutMode.
   const yBySha = new Map<string, number>();
+  const authorSubRailBySha = new Map<string, number>();
   const rails: LayoutRail[] = [];
   let totalHeight = 160;
   const topPad = mode === 'branch' ? Math.max(36, maxTopBadge + 16) : 24;
 
-  if (mode === 'branch') {
+  if (mode === 'branch' && branchInfo) {
+    const sampleByRail = new Map<number, LayoutCommit>();
+    for (const commit of commits) {
+      const r = branchInfo.railBySha.get(commit.sha) ?? 0;
+      if (!sampleByRail.has(r)) sampleByRail.set(r, commit);
+    }
     for (let r = 0; r < branchInfo.railCount; r += 1) {
       const y = topPad + r * railHeight + railHeight / 2;
-      const sampleCommit = commits.find((c) => branchInfo.railBySha.get(c.sha) === r);
+      const sampleCommit = sampleByRail.get(r);
       const rc = sampleCommit ? branchInfo.railColorBySha.get(sampleCommit.sha) : undefined;
       rails.push({
         index: r,
@@ -482,12 +525,18 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     }
     totalHeight = Math.max(maxBottomY, 160);
   } else {
-    // Author swimlane mode WITH sub-lanes per parallel branch inside each author!
+    // Author swimlane mode WITH sub-lanes per parallel branch inside each author (O(V) pre-grouped).
+    const commitsByAuthor = new Map<string, LayoutCommit[]>();
+    for (const commit of commits) {
+      const list = commitsByAuthor.get(commit.authorKey);
+      if (list) list.push(commit);
+      else commitsByAuthor.set(commit.authorKey, [commit]);
+    }
     const subLaneHeight = 36;
     let cursorY = 0;
     let maxBottomY = 160;
     for (const lane of lanes) {
-      const laneCommits = commits.filter((c) => c.authorKey === lane.key);
+      const laneCommits = commitsByAuthor.get(lane.key) ?? [];
       const subInfo = assignBranchRails(laneCommits, xBySha);
       const bandHeight = Math.max(laneHeight, subInfo.railCount * subLaneHeight + 28);
       lane.yStart = cursorY;
@@ -496,6 +545,7 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       const innerTop = cursorY + (bandHeight - (subInfo.railCount - 1) * subLaneHeight) / 2;
       for (const commit of laneCommits) {
         const sub = subInfo.railBySha.get(commit.sha) ?? 0;
+        authorSubRailBySha.set(commit.sha, sub);
         const y = innerTop + sub * subLaneHeight;
         yBySha.set(commit.sha, y);
         const badgeH = badgeHeightFor(commit);
@@ -516,8 +566,11 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
   const nodes = new Map<string, LayoutNode>();
   for (const commit of commits) {
     const lane = lanes[laneIndex.get(commit.authorKey) ?? 0];
-    const railIndex = branchInfo.railBySha.get(commit.sha) ?? 0;
-    const rc = branchInfo.railColorBySha.get(commit.sha) ?? {
+    const railIndex =
+      mode === 'branch' && branchInfo
+        ? (branchInfo.railBySha.get(commit.sha) ?? 0)
+        : (authorSubRailBySha.get(commit.sha) ?? 0);
+    const rc = branchInfo?.railColorBySha.get(commit.sha) ?? {
       dark: commit.authorColor,
       light: commit.authorColorLight,
     };

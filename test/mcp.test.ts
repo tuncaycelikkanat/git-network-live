@@ -30,7 +30,13 @@ function initRepo(): string {
 }
 
 afterEach(() => {
-  while (repos.length) rmSync(repos.pop()!, { recursive: true, force: true });
+  while (repos.length) {
+    try {
+      rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows handle release
+    }
+  }
 });
 
 describe('MCP stdio server', () => {
@@ -53,6 +59,63 @@ describe('MCP stdio server', () => {
 
     const badTool = await handleMcpRequest({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'write' } });
     expect(badTool?.error?.code).toBe(-32602);
+
+    // Non-object / null JSON-RPC requests return -32600 instead of throwing
+    expect((await handleMcpRequest(null))?.error?.code).toBe(-32600);
+    expect((await handleMcpRequest(42))?.error?.code).toBe(-32600);
+
+    // Protocol version negotiation & readOnlyHint annotations
+    const init2025 = await handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26' },
+    });
+    expect((init2025?.result as { protocolVersion: string }).protocolVersion).toBe('2025-03-26');
+    expect(MCP_TOOLS.every((t) => t.annotations.readOnlyHint === true)).toBe(true);
+  });
+
+  it('supports deep scan in findings/explain and enforces allowRoots containment', async () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'add env');
+
+    const findingsDeep = await handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 20,
+      method: 'tools/call',
+      params: { name: 'findings', arguments: { repo, deep: true, rule: 'secret-like-path' } },
+    });
+    const deepPage = JSON.parse((findingsDeep?.result as { content: Array<{ text: string }> }).content[0].text);
+    expect(deepPage.items).toHaveLength(1);
+    const deepId = deepPage.items[0].id;
+
+    const explainDeep = await handleMcpRequest({
+      jsonrpc: '2.0',
+      id: 21,
+      method: 'tools/call',
+      params: { name: 'explain', arguments: { repo, id: deepId, deep: true } },
+    });
+    expect(JSON.parse((explainDeep?.result as { content: Array<{ text: string }> }).content[0].text).item.id).toBe(
+      deepId,
+    );
+
+    const allowedOther = mkdtempSync(join(tmpdir(), 'gnl-mcp-other-'));
+    repos.push(allowedOther);
+    const blocked = await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: 22,
+        method: 'tools/call',
+        params: { name: 'health', arguments: { repo } },
+      },
+      { allowRoots: [allowedOther] },
+    );
+    expect((blocked?.result as { isError: boolean; content: Array<{ text: string }> }).isError).toBe(true);
+    expect((blocked?.result as { content: Array<{ text: string }> }).content[0].text).toContain(
+      'outside allowed roots',
+    );
   });
 
   it('executes health, findings and explain tools against a real git repository', async () => {

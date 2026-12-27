@@ -33,38 +33,46 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_BLOB_BYTES = 2 * 1024 * 1024;
 const SAFE_GIT_CONFIG = [
   '--no-pager',
+  '--no-replace-objects',
   '-c',
   'core.fsmonitor=false',
   '-c',
   'core.pager=cat',
   '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
   'diff.external=',
   '-c',
+  'diff.relative=false',
+  '-c',
   'log.showSignature=false',
+  '-c',
+  'gpg.program=false',
+  '-c',
+  'commit.gpgSign=false',
+  '-c',
+  'merge.verifySignatures=false',
+  '-c',
+  'i18n.logOutputEncoding=UTF-8',
   '-c',
   'protocol.ext.allow=never',
 ];
 
 const DIFF_SAFE_FLAGS = ['--no-ext-diff', '--no-textconv'];
 
-const STRIPPED_GIT_ENV_KEYS = [
-  'GIT_DIR',
-  'GIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_COMMON_DIR',
-];
-
 function buildSafeGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of STRIPPED_GIT_ENV_KEYS) {
-    delete env[key];
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const upper = key.toUpperCase();
+    if (upper.startsWith('GIT_') || upper === 'SSH_ASKPASS') continue;
+    env[key] = value;
   }
   env.GIT_TERMINAL_PROMPT = '0';
   env.GIT_OPTIONAL_LOCKS = '0';
   env.GIT_PAGER = 'cat';
   env.GIT_NO_LAZY_FETCH = '1';
+  env.LC_ALL = 'C';
+  env.LC_MESSAGES = 'C';
   return env;
 }
 
@@ -82,7 +90,7 @@ function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string
       },
       (error, stdout, stderr) => {
         if (error) {
-          const detail = (stderr || error.message || 'git command failed').trim();
+          const detail = (stderr.trim() || stdout.trim() || error.message || 'git command failed').trim();
           reject(new Error(detail.length > 400 ? `${detail.slice(0, 400)}…` : detail));
           return;
         }
@@ -94,7 +102,47 @@ function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
+function parseGitLogNul(output: string): RawCommit[] {
+  const commits: RawCommit[] = [];
+  const fields = output.split('\0');
+  const stride = 9;
+  for (let i = 0; i + stride - 1 < fields.length; i += stride) {
+    const sha = fields[i]?.trim() ?? '';
+    if (!SHA_RE.test(sha)) continue;
+    const parentsRaw = fields[i + 1] ?? '';
+    const authorName = fields[i + 2] ?? '';
+    const authorEmail = fields[i + 3] ?? '';
+    const timestamp = Number(fields[i + 4]);
+    if (!Number.isFinite(timestamp)) continue;
+    const subject = fields[i + 5] ?? '';
+    const ctRaw = fields[i + 6] ?? '';
+    const treeRaw = fields[i + 7] ?? '';
+    const body = (fields[i + 8] ?? '').trim();
+
+    const committerTs = /^\d+$/.test(ctRaw) ? Number(ctRaw) : NaN;
+    const committerDate = Number.isFinite(committerTs) ? committerTs * 1000 : undefined;
+    const tree = SHA_RE.test(treeRaw) ? treeRaw : undefined;
+
+    commits.push({
+      sha,
+      parents: parentsRaw.split(' ').filter(Boolean),
+      authorName,
+      authorEmail,
+      date: timestamp * 1000,
+      ...(committerDate !== undefined ? { committerDate } : {}),
+      ...(tree !== undefined ? { tree } : {}),
+      subject,
+      message: body ? `${subject}\n\n${body}` : subject,
+      refs: [],
+    });
+  }
+  return commits;
+}
+
 export function parseGitLog(output: string): RawCommit[] {
+  if (output.includes('\0')) {
+    return parseGitLogNul(output);
+  }
   const commits: RawCommit[] = [];
   for (const rawRecord of output.split('\x1e')) {
     const record = rawRecord.replace(/^\n/, '').replace(/\n$/, '');
@@ -147,13 +195,20 @@ export function shortRef(refname: string): string | null {
 }
 
 export async function getRefInfos(repoPath: string): Promise<Map<string, RefInfo[]>> {
-  const format = '%(refname)%09%(objectname)%09%(*objectname)';
-  const output = await execGit(repoPath, ['for-each-ref', `--format=${format}`]);
+  const format = '%(refname)%09%(objectname)%09%(*objectname)%09%(symref)';
+  const output = await execGit(repoPath, [
+    'for-each-ref',
+    `--format=${format}`,
+    'refs/heads',
+    'refs/remotes',
+    'refs/tags',
+  ]);
   const bySha = new Map<string, RefInfo[]>();
 
   for (const line of output.split('\n')) {
     if (!line.trim()) continue;
-    const [refname, object, peeled] = line.split('\t');
+    const [refname, object, peeled, symref] = line.split('\t');
+    if (symref && symref.trim()) continue;
     const sha = (peeled || object || '').trim();
     const name = refname ? shortRef(refname) : null;
     if (!name || !SHA_RE.test(sha)) continue;
@@ -211,13 +266,14 @@ async function hasValidHead(repoPath: string): Promise<boolean> {
 }
 
 export async function loadCommits(repoPath: string, limit: number, skip = 0): Promise<RawCommit[]> {
-  const format = '%H%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%s%x1f%ct%x1f%T%x1f%b%x1e';
+  // Use -z with NUL field separators so control bytes (\x1e/\x1f) in commit text can never break parsing.
+  const format = 'tformat:%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%ct%x00%T%x00%b';
   // Exclude stash and notes commits (which `--all` erroneously includes).
   const includeHead = await hasValidHead(repoPath);
   const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
   const output = await execGit(repoPath, [
     'log',
-    ...refArgs,
+    '-z',
     '--no-show-signature',
     '--date-order',
     `--format=${format}`,
@@ -225,6 +281,8 @@ export async function loadCommits(repoPath: string, limit: number, skip = 0): Pr
     String(Math.max(0, skip)),
     '-n',
     String(Math.max(1, limit)),
+    ...refArgs,
+    '--',
   ]);
   return parseGitLog(output);
 }
@@ -232,15 +290,22 @@ export async function loadCommits(repoPath: string, limit: number, skip = 0): Pr
 export async function countCommits(repoPath: string): Promise<number> {
   const includeHead = await hasValidHead(repoPath);
   const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
-  const output = await execGit(repoPath, ['rev-list', ...refArgs, '--count']);
+  const output = await execGit(repoPath, ['rev-list', '--count', ...refArgs, '--']);
   return Number(output.trim()) || 0;
 }
 
 export async function getRepoInfo(cwd: string): Promise<RepoInfo> {
   try {
-    const repoRoot = (await execGit(cwd, ['rev-parse', '--show-toplevel'])).trim();
-    const head = await execGit(cwd, ['rev-parse', 'HEAD']).catch(() => null);
-    const branch = await execGit(cwd, ['symbolic-ref', '--short', 'HEAD']).catch(() => null);
+    let repoRoot = (await execGit(cwd, ['rev-parse', '--show-toplevel']).catch(() => '')).trim();
+    if (!repoRoot) {
+      const isBare = (await execGit(cwd, ['rev-parse', '--is-bare-repository'])).trim() === 'true';
+      if (!isBare) {
+        return { repoRoot: cwd, headSha: null, branch: null, isRepo: false };
+      }
+      repoRoot = (await execGit(cwd, ['rev-parse', '--absolute-git-dir'])).trim();
+    }
+    const head = await execGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).catch(() => null);
+    const branch = await execGit(repoRoot, ['symbolic-ref', '--short', 'HEAD']).catch(() => null);
     return {
       repoRoot,
       headSha: head?.trim() || null,
@@ -323,6 +388,13 @@ interface NumstatEntry {
   binary: boolean;
 }
 
+const VALID_FILE_STATUSES = new Set<FileChange['status']>(['A', 'M', 'D', 'R', 'C']);
+
+function normalizeFileStatus(raw: string): FileChange['status'] {
+  const letter = (raw[0] ?? 'M') as FileChange['status'];
+  return VALID_FILE_STATUSES.has(letter) ? letter : 'M';
+}
+
 function parseNameStatusZ(output: string): Array<{ status: FileChange['status']; path: string; oldPath?: string }> {
   const entries: Array<{ status: FileChange['status']; path: string; oldPath?: string }> = [];
   const tokens = output.split('\0');
@@ -330,7 +402,7 @@ function parseNameStatusZ(output: string): Array<{ status: FileChange['status'];
   while (i < tokens.length) {
     const code = tokens[i++];
     if (!code) continue;
-    const status = (code[0] ?? 'M') as FileChange['status'];
+    const status = normalizeFileStatus(code);
     if (status === 'R' || status === 'C') {
       const oldPath = tokens[i++];
       const newPath = tokens[i++];
@@ -354,9 +426,13 @@ function parseNumstatZ(output: string): Map<string, NumstatEntry> {
   while (i < tokens.length) {
     const record = tokens[i++];
     if (!record) continue;
-    const parts = record.split('\t');
-    if (parts.length < 3) continue;
-    const [add, del, inlinePath] = parts;
+    const firstTab = record.indexOf('\t');
+    if (firstTab === -1) continue;
+    const secondTab = record.indexOf('\t', firstTab + 1);
+    if (secondTab === -1) continue;
+    const add = record.slice(0, firstTab);
+    const del = record.slice(firstTab + 1, secondTab);
+    const inlinePath = record.slice(secondTab + 1);
     const binary = add === '-' || del === '-';
     const entry: NumstatEntry = {
       additions: binary ? 0 : Number(add) || 0,
@@ -367,8 +443,12 @@ function parseNumstatZ(output: string): Map<string, NumstatEntry> {
       // Rename/copy under -z emits: "<add>\t<del>\t\0<oldPath>\0<newPath>\0"
       const oldPath = tokens[i++];
       const newPath = tokens[i++];
-      if (oldPath !== undefined) result.set(oldPath, entry);
-      if (newPath !== undefined) result.set(newPath, entry);
+      if (oldPath !== undefined && newPath !== undefined) {
+        result.set(`${oldPath}\0${newPath}`, entry);
+      }
+      if (newPath !== undefined && !result.has(newPath)) {
+        result.set(newPath, entry);
+      }
     } else {
       result.set(inlinePath, entry);
     }
@@ -381,8 +461,9 @@ function mergeChanges(
   numstat: Map<string, NumstatEntry>,
 ): FileChange[] {
   return statuses.map((entry) => {
-    const stat = numstat.get(entry.path) ??
-      numstat.get(entry.oldPath ?? '') ?? {
+    const renameKey = entry.oldPath !== undefined ? `${entry.oldPath}\0${entry.path}` : '';
+    const stat = (renameKey ? numstat.get(renameKey) : undefined) ??
+      numstat.get(entry.path) ?? {
         additions: 0,
         deletions: 0,
         binary: false,
@@ -400,7 +481,8 @@ function mergeChanges(
 
 export async function getCommitFiles(repoPath: string, sha: string): Promise<FileChange[]> {
   assertSha(sha);
-  const isRoot = (await execGit(repoPath, ['rev-list', '--max-parents=0', sha])).trim() === sha;
+  const parentLine = (await execGit(repoPath, ['rev-list', '--parents', '-n', '1', sha])).trim();
+  const isRoot = parentLine.split(/\s+/).filter(Boolean).length <= 1;
   const baseArgs = isRoot ? ['--root'] : [`${sha}^1`];
   const [statusOutput, numstatOutput] = await Promise.all([
     execGit(repoPath, [
@@ -437,8 +519,19 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
   assertSha(a);
   assertSha(b);
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--name-status', '-z', '-M', a, b]),
-    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--numstat', '-z', '-M', a, b]),
+    execGit(repoPath, [
+      '-c',
+      'core.quotepath=false',
+      'diff',
+      ...DIFF_SAFE_FLAGS,
+      '--name-status',
+      '-z',
+      '-M',
+      a,
+      b,
+      '--',
+    ]),
+    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--numstat', '-z', '-M', a, b, '--']),
   ]);
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
@@ -455,12 +548,17 @@ async function refExists(repoPath: string, fullRef: string): Promise<boolean> {
 export async function checkout(repoPath: string, ref: string): Promise<string> {
   assertRev(ref);
   if (await refExists(repoPath, `refs/heads/${ref}`)) {
-    return execGit(repoPath, ['switch', '--end-of-options', ref], 180_000);
+    return execGit(repoPath, ['switch', ref], 180_000);
   }
   if (await refExists(repoPath, `refs/remotes/${ref}`)) {
-    return execGit(repoPath, ['switch', '--track', '--end-of-options', ref], 180_000);
+    const slash = ref.indexOf('/');
+    const localName = slash !== -1 ? ref.slice(slash + 1) : '';
+    if (localName && (await refExists(repoPath, `refs/heads/${localName}`))) {
+      return execGit(repoPath, ['switch', '--detach', ref], 180_000);
+    }
+    return execGit(repoPath, ['switch', '--track', ref], 180_000);
   }
-  return execGit(repoPath, ['switch', '--detach', '--end-of-options', ref], 180_000);
+  return execGit(repoPath, ['switch', '--detach', ref], 180_000);
 }
 
 export async function createBranch(repoPath: string, name: string, startSha: string): Promise<string> {
@@ -483,20 +581,23 @@ export async function cherryPick(repoPath: string, sha: string): Promise<string>
 export async function showFileContent(repoPath: string, revision: string, path: string): Promise<string> {
   if (!revision) return '';
   if (!SHA_RE.test(revision)) return '';
-  if (!path || path.startsWith('\0') || path.includes('\0')) return '';
+  if (!path || path.includes('\0')) return '';
+  const cleanPath = path.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleanPath) return '';
+  const spec = `${revision}:${cleanPath}`;
   try {
-    const sizeRaw = await execGit(repoPath, ['cat-file', '-s', '--end-of-options', `${revision}:${path}`]);
+    const objType = (await execGit(repoPath, ['cat-file', '-t', '--end-of-options', spec])).trim();
+    if (objType !== 'blob') return '';
+    const sizeRaw = await execGit(repoPath, ['cat-file', '-s', '--end-of-options', spec]);
     const size = Number(sizeRaw.trim());
     if (Number.isFinite(size) && size > MAX_DIFF_BLOB_BYTES) {
       return `File too large to preview in diff (${Math.round(size / 1024)} KB, limit ${Math.round(MAX_DIFF_BLOB_BYTES / 1024)} KB).`;
     }
-    return await execGit(repoPath, [
-      'show',
-      '--no-textconv',
-      '--no-ext-diff',
-      '--end-of-options',
-      `${revision}:${path}`,
-    ]);
+    const content = await execGit(repoPath, ['cat-file', 'blob', '--end-of-options', spec]);
+    if (content.includes('\0')) {
+      return 'Binary file preview is not supported in text diff.';
+    }
+    return content;
   } catch {
     return '';
   }

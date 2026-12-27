@@ -18,10 +18,20 @@ import {
 } from './gitService';
 import { AuthorRegistry } from './authorNormalizer';
 import { DiffContentProvider, DIFF_SCHEME } from './diffContentProvider';
-import { analyzeSnapshot } from './findings';
+import { analyzeSnapshot, type Finding } from './findings';
 import { collectRepoSnapshot } from './snapshotCollector';
 import { createGraphPanel } from './webviewPanel';
-import type { Commit, ExtensionSettings, FileChange, RepoData, ViewState, WebviewToHost } from './types';
+import {
+  VALID_THEME_PREFERENCES,
+  type Commit,
+  type ExtensionSettings,
+  type FileChange,
+  type HostThemeKind,
+  type RepoData,
+  type ThemePreference,
+  type ViewState,
+  type WebviewToHost,
+} from './types';
 
 interface PanelState {
   repoRoot: string;
@@ -30,6 +40,9 @@ interface PanelState {
 }
 
 const DEBOUNCE_MS = 400;
+const MAX_EXPORT_BASE64_BYTES = 20 * 1024 * 1024;
+const VALID_THEME_SET = new Set<string>(VALID_THEME_PREFERENCES);
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let extensionUri: vscode.Uri;
 let webviewCacheVersion = '';
@@ -42,17 +55,18 @@ let panel: vscode.WebviewPanel | null = null;
 let panelState: PanelState | null = null;
 const fileCache = new LRUCache<string, FileChange[]>(200);
 const compareCache = new LRUCache<string, FileChange[]>(200);
+const cachedFindingsByRepo = new Map<string, Finding[]>();
 let watchers: vscode.FileSystemWatcher[] = [];
 let refreshTimer: NodeJS.Timeout | null = null;
 let autoFetchTimer: NodeJS.Timeout | null = null;
 let busy = false;
+let writeInProgress = false;
 let pendingRefresh = false;
 let pendingLoadMore = false;
 let pendingFetch = false;
 let autoFetchBackoffMs = 0;
 let sessionGen = 0;
 let disposed = false;
-const MAX_EXPORT_BASE64_BYTES = 20 * 1024 * 1024;
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -60,32 +74,43 @@ function clampInt(value: number, min: number, max: number, fallback: number): nu
 }
 
 function sanitizeLabel(value: string): string {
-  return (value ?? '').replace(/[\r\n\t]+/g, ' ').slice(0, 160);
+  const withoutFormat = (value ?? '').replace(/\p{Cf}/gu, ' ');
+  let cleaned = '';
+  for (let i = 0; i < withoutFormat.length; i += 1) {
+    const code = withoutFormat.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += withoutFormat[i];
+    }
+  }
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+
+function resolveHostThemeKind(): HostThemeKind {
+  const kind = vscode.window.activeColorTheme?.kind;
+  const hcLight = (vscode.ColorThemeKind as unknown as Record<string, number>).HighContrastLight ?? 4;
+  if (kind === vscode.ColorThemeKind.Light) return 'light';
+  if (kind === hcLight) return 'high-contrast-light';
+  if (kind === vscode.ColorThemeKind.HighContrast) return 'high-contrast';
+  return 'dark';
 }
 
 function readSettings(): ExtensionSettings {
   const config = vscode.workspace.getConfiguration('gitNetworkLive');
-  const themeSetting = config.get<'auto' | 'github-dark' | 'github-light'>('theme', 'auto');
-  const theme: 'dark' | 'light' =
-    themeSetting === 'github-dark'
-      ? 'dark'
-      : themeSetting === 'github-light'
-        ? 'light'
-        : vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Light
-          ? 'light'
-          : 'dark';
+  const rawTheme = config.get<string>('theme', 'auto');
+  const theme: ThemePreference = VALID_THEME_SET.has(rawTheme) ? (rawTheme as ThemePreference) : 'auto';
+  const rawAutoFetch = config.get<number>('autoFetchIntervalSeconds', 120);
   return {
     initialCommits: clampInt(config.get<number>('initialCommits', 250), 1, 5000, 250),
     loadMoreStep: clampInt(config.get<number>('loadMoreStep', 250), 1, 5000, 250),
     autoFetchIntervalSeconds:
-      Number.isFinite(config.get<number>('autoFetchIntervalSeconds', 120)) &&
-      config.get<number>('autoFetchIntervalSeconds', 120) > 0
-        ? Math.max(10, Math.trunc(config.get<number>('autoFetchIntervalSeconds', 120)))
-        : 0,
+      Number.isFinite(rawAutoFetch) && rawAutoFetch > 0 ? Math.max(10, Math.trunc(rawAutoFetch)) : 0,
     showRemoteRefs: config.get<boolean>('showRemoteRefs', true),
     dedupeTrackingRefs: config.get<boolean>('dedupeTrackingRefs', true),
     autoOpen: config.get<boolean>('autoOpen', true),
     theme,
+    hostThemeKind: resolveHostThemeKind(),
     authorColors: config.get<Record<string, string>>('authorColors', {}) ?? {},
     authorAliases: config.get<Record<string, string>>('authorAliases', {}) ?? {},
   };
@@ -111,7 +136,20 @@ function activeFolder(): vscode.WorkspaceFolder | undefined {
   return vscode.workspace.workspaceFolders?.[0];
 }
 
+function bumpSession(): number {
+  sessionGen += 1;
+  pendingRefresh = false;
+  pendingLoadMore = false;
+  pendingFetch = false;
+  autoFetchBackoffMs = 0;
+  return sessionGen;
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  disposed = false;
+  busy = false;
+  writeInProgress = false;
+  bumpSession();
   extensionContextRef = context;
   extensionUri = context.extensionUri;
   webviewCacheVersion = context.extension?.packageJSON?.version ?? '';
@@ -138,25 +176,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('gitNetworkLive.refresh', () => void refresh(false)),
     vscode.commands.registerCommand('gitNetworkLive.reload', async () => {
       const existing = panel;
+      if (existing) {
+        // Dispose while `panel === existing` so onDidDispose cleans watchers & timers.
+        existing.dispose();
+      }
       panel = null;
       panelState = null;
-      existing?.dispose();
+      stopRefreshTimer();
+      stopWatchers();
+      stopAutoFetch();
+      bumpSession();
       await openGraph();
     }),
   );
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
-      const keys = event.affectsConfiguration('gitNetworkLive') ? ['gitNetworkLive'] : [];
-      if (keys.length === 0) return;
+      if (!event.affectsConfiguration('gitNetworkLive')) return;
       settings = readSettings();
       registry = new AuthorRegistry({
         authorAliases: settings.authorAliases,
         authorColors: settings.authorColors,
       });
-      if (settings.autoFetchIntervalSeconds !== undefined) {
-        restartAutoFetch();
-      }
+      restartAutoFetch();
       if (panel) void refresh(false);
     }),
     vscode.window.onDidChangeActiveColorTheme(() => {
@@ -166,7 +208,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
-  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => void openGraph()));
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      if (disposed) return;
+      if (!panel && !settings.autoOpen) return;
+      void resolveRepoRoot().then((repoRoot) => {
+        if (disposed || !repoRoot) return;
+        if (panel || settings.autoOpen) {
+          void openGraph(repoRoot);
+        }
+      });
+    }),
+  );
 
   if (settings.autoOpen) {
     void maybeAutoOpen().catch(() => undefined);
@@ -176,11 +229,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 async function maybeAutoOpen(): Promise<void> {
-  // The Git extension is sometimes still loading when we activate. Give it a
-  // few short retries instead of silently skipping the automatic open.
+  const gen = sessionGen;
   const attempts = 8;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (disposed || gen !== sessionGen) return;
     const repoRoot = await resolveRepoRoot();
+    if (disposed || gen !== sessionGen) return;
     if (repoRoot) {
       try {
         output.appendLine(`Git Network Live auto-opened: ${repoRoot}`);
@@ -202,12 +256,14 @@ async function maybeAutoOpen(): Promise<void> {
 
 export function deactivate(): void {
   disposed = true;
-  sessionGen += 1;
+  bumpSession();
   stopRefreshTimer();
   stopWatchers();
   stopAutoFetch();
   fileCache.clear();
   compareCache.clear();
+  cachedFindingsByRepo.clear();
+  suppressedByRepo.clear();
   panel?.dispose();
   panel = null;
   panelState = null;
@@ -239,7 +295,7 @@ async function loadRepoData(repoRoot: string, limit: number, skip: number): Prom
   const commits: Commit[] = raw.map((commit) => {
     const author = registry.resolve(commit.authorName, commit.authorEmail);
     const refs = selectRefs(refInfos.get(commit.sha) ?? [], refOptions);
-    const refKinds: Record<string, 'local' | 'remote' | 'tag'> = {};
+    const refKinds: Record<string, 'local' | 'remote' | 'tag'> = Object.create(null);
     for (const ref of refInfos.get(commit.sha) ?? []) {
       if (refs.includes(ref.name)) refKinds[ref.name] = ref.kind;
     }
@@ -284,7 +340,9 @@ async function resolveRepoRoot(): Promise<string | undefined> {
 }
 
 async function openGraph(preferredRepoRoot?: string): Promise<void> {
+  if (disposed) return;
   const repoRoot = preferredRepoRoot ?? (await resolveRepoRoot());
+  if (disposed) return;
   if (!repoRoot) {
     const folders = vscode.workspace.workspaceFolders ?? [];
     if (folders.length === 0) {
@@ -305,7 +363,13 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
     return;
   }
 
+  const gen = bumpSession();
+  stopRefreshTimer();
+  stopWatchers();
+  stopAutoFetch();
   if (panel) panel.dispose();
+  fileCache.clear();
+  compareCache.clear();
 
   registry = new AuthorRegistry({
     authorAliases: settings.authorAliases,
@@ -317,11 +381,14 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
   try {
     data = await loadRepoData(repoRoot, settings.initialCommits, 0);
   } catch (error) {
+    if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
     output.appendLine(`Git Network Live failed to load ${repoRoot}: ${message}`);
     vscode.window.showErrorMessage(`Git Network Live: ${message}`);
     return;
   }
+  if (disposed || gen !== sessionGen) return;
+
   panelState = {
     repoRoot,
     repoName: path.basename(repoRoot),
@@ -336,9 +403,11 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
   );
   createdPanel.onDidDispose(() => {
     if (panel !== createdPanel) return;
+    bumpSession();
     panel = null;
     panelState = null;
     diffProvider.setRepoRoot(null);
+    stopRefreshTimer();
     stopWatchers();
     stopAutoFetch();
   });
@@ -353,7 +422,7 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
 
   startWatchers(repoRoot);
   startAutoFetch();
-  void sendFindings(repoRoot);
+  void sendFindings(repoRoot, gen);
 
   if (data.totalCommits === 0) {
     vscode.window.setStatusBarMessage('Git Network Live: repository has no commits yet.', 4000);
@@ -361,24 +430,23 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
 }
 
 async function refresh(silent: boolean): Promise<void> {
-  if (!panelState) return;
+  if (disposed || !panel || !panelState) return;
   if (busy) {
-    // Coalesce concurrent refreshes so updates arriving while busy are never dropped (B11).
     pendingRefresh = true;
     return;
   }
+  const gen = sessionGen;
+  const repoRoot = panelState.repoRoot;
+  const targetCount = Math.max(settings.initialCommits, panelState.loadedCommits);
   busy = true;
   try {
-    const data = await loadRepoData(
-      panelState.repoRoot,
-      Math.max(settings.initialCommits, panelState.loadedCommits),
-      0,
-    );
+    const data = await loadRepoData(repoRoot, targetCount, 0);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     panelState.loadedCommits = data.loadedCommits;
-    panel?.webview.postMessage({ type: 'update', data, config: settings, appended: false });
-    void sendFindings(panelState.repoRoot);
+    panel.webview.postMessage({ type: 'update', data, config: settings, appended: false });
+    void sendFindings(repoRoot, gen);
   } catch (error) {
-    if (!silent) {
+    if (!silent && !disposed && gen === sessionGen) {
       const message = error instanceof Error ? error.message : String(error);
       vscode.window.showErrorMessage(`Git Network Live: ${message}`);
     }
@@ -389,19 +457,25 @@ async function refresh(silent: boolean): Promise<void> {
 }
 
 async function loadMore(): Promise<void> {
-  if (!panelState) return;
+  if (disposed || !panel || !panelState) return;
   if (busy) {
     pendingLoadMore = true;
     return;
   }
+  const gen = sessionGen;
+  const repoRoot = panelState.repoRoot;
+  const skip = panelState.loadedCommits;
   busy = true;
   try {
-    const data = await loadRepoData(panelState.repoRoot, settings.loadMoreStep, panelState.loadedCommits);
+    const data = await loadRepoData(repoRoot, settings.loadMoreStep, skip);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     panelState.loadedCommits = data.loadedCommits;
-    panel?.webview.postMessage({ type: 'update', data, config: settings, appended: true });
+    panel.webview.postMessage({ type: 'update', data, config: settings, appended: true });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    panel?.webview.postMessage({ type: 'error', message });
+    if (!disposed && gen === sessionGen) {
+      const message = error instanceof Error ? error.message : String(error);
+      panel?.webview.postMessage({ type: 'error', message });
+    }
   } finally {
     busy = false;
     drainPending();
@@ -409,30 +483,31 @@ async function loadMore(): Promise<void> {
 }
 
 async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
-  if (!panelState) return;
+  if (disposed || !panel || !panelState) return;
   if (busy) {
     if (!isAuto) pendingFetch = true;
     return;
   }
+  const gen = sessionGen;
+  const repoRoot = panelState.repoRoot;
+  const targetCount = Math.max(settings.initialCommits, panelState.loadedCommits);
   busy = true;
   try {
-    await fetchAll(panelState.repoRoot);
+    await fetchAll(repoRoot);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     autoFetchBackoffMs = 0;
-    const data = await loadRepoData(
-      panelState.repoRoot,
-      Math.max(settings.initialCommits, panelState.loadedCommits),
-      0,
-    );
+    const data = await loadRepoData(repoRoot, targetCount, 0);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     panelState.loadedCommits = data.loadedCommits;
-    panel?.webview.postMessage({ type: 'update', data, config: settings, appended: false });
-    void sendFindings(panelState.repoRoot);
+    panel.webview.postMessage({ type: 'update', data, config: settings, appended: false });
+    void sendFindings(repoRoot, gen);
     if (showInfo) {
       vscode.window.setStatusBarMessage('Git Network Live: fetched and pruned.', 3000);
     }
   } catch (error) {
+    if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
     if (isAuto) {
-      // Auto-fetch stays silent when offline and backs off exponentially (B12).
       const baseMs = Math.max(30_000, settings.autoFetchIntervalSeconds * 1000);
       autoFetchBackoffMs = Math.min(autoFetchBackoffMs ? autoFetchBackoffMs * 2 : baseMs * 2, 15 * 60_000);
       output.appendLine(`Auto-fetch failed (offline/backoff ${Math.round(autoFetchBackoffMs / 1000)}s): ${message}`);
@@ -448,6 +523,12 @@ async function doFetch(showInfo: boolean, isAuto = false): Promise<void> {
 }
 
 function drainPending(): void {
+  if (disposed || !panel || !panelState) {
+    pendingFetch = false;
+    pendingLoadMore = false;
+    pendingRefresh = false;
+    return;
+  }
   if (pendingFetch) {
     pendingFetch = false;
     void doFetch(true, false);
@@ -461,53 +542,70 @@ function drainPending(): void {
 }
 
 async function sendCommitFiles(sha: string): Promise<void> {
-  if (!panelState) return;
-  const cached = fileCache.get(sha);
+  if (disposed || !panel || !panelState) return;
+  const gen = sessionGen;
+  const repoRoot = panelState.repoRoot;
+  const cacheKey = `${repoRoot}\0${sha}`;
+  const cached = fileCache.get(cacheKey);
   if (cached) {
-    panel?.webview.postMessage({ type: 'commitFiles', sha, files: cached });
+    panel.webview.postMessage({ type: 'commitFiles', sha, files: cached });
     return;
   }
   try {
-    const files = await getCommitFiles(panelState.repoRoot, sha);
-    fileCache.set(sha, files);
-    panel?.webview.postMessage({ type: 'commitFiles', sha, files });
+    const files = await getCommitFiles(repoRoot, sha);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
+    fileCache.set(cacheKey, files);
+    panel.webview.postMessage({ type: 'commitFiles', sha, files });
   } catch (error) {
+    if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
     panel?.webview.postMessage({ type: 'error', message });
   }
 }
 
 async function sendCompareFiles(a: string, b: string): Promise<void> {
-  if (!panelState) return;
-  const key = `${a}..${b}`;
-  const cached = compareCache.get(key);
+  if (disposed || !panel || !panelState) return;
+  const gen = sessionGen;
+  const repoRoot = panelState.repoRoot;
+  const cacheKey = `${repoRoot}\0${a}..${b}`;
+  const cached = compareCache.get(cacheKey);
   if (cached) {
-    panel?.webview.postMessage({ type: 'compareFiles', a, b, files: cached });
+    panel.webview.postMessage({ type: 'compareFiles', a, b, files: cached });
     return;
   }
   try {
-    const files = await getCompareFiles(panelState.repoRoot, a, b);
-    compareCache.set(key, files);
-    panel?.webview.postMessage({ type: 'compareFiles', a, b, files });
+    const files = await getCompareFiles(repoRoot, a, b);
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
+    compareCache.set(cacheKey, files);
+    panel.webview.postMessage({ type: 'compareFiles', a, b, files });
   } catch (error) {
+    if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
     panel?.webview.postMessage({ type: 'error', message });
   }
 }
 
 async function openDiff(a: string, b: string, filePath: string, title: string, oldPath?: string): Promise<void> {
-  if (!panelState) return;
-  diffProvider.setRepoRoot(panelState.repoRoot);
+  if (disposed || !panelState) return;
+  const repoRoot = panelState.repoRoot;
+  diffProvider.setRepoRoot(repoRoot);
   const leftPath = oldPath ?? filePath;
-  const repoParam = encodeURIComponent(panelState.repoRoot);
-  const left = vscode.Uri.parse(
-    `${DIFF_SCHEME}://left?repo=${repoParam}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(leftPath)}`,
-  );
-  const right = vscode.Uri.parse(
-    `${DIFF_SCHEME}://right?repo=${repoParam}&a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&path=${encodeURIComponent(filePath)}`,
-  );
+  const leftUriPath = `/${leftPath.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+  const rightUriPath = `/${filePath.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+  const left = vscode.Uri.from({
+    scheme: DIFF_SCHEME,
+    authority: 'left',
+    path: leftUriPath,
+    query: JSON.stringify({ repo: repoRoot, a, b, path: leftPath }),
+  });
+  const right = vscode.Uri.from({
+    scheme: DIFF_SCHEME,
+    authority: 'right',
+    path: rightUriPath,
+    query: JSON.stringify({ repo: repoRoot, a, b, path: filePath }),
+  });
   try {
-    await vscode.commands.executeCommand('vscode.diff', left, right, title, {
+    await vscode.commands.executeCommand('vscode.diff', left, right, sanitizeLabel(title), {
       preview: true,
       preserveFocus: false,
     });
@@ -517,17 +615,38 @@ async function openDiff(a: string, b: string, filePath: string, title: string, o
   }
 }
 
-async function runWrite(title: string, detail: string, action: () => Promise<string>, success: string): Promise<void> {
-  const choice = await vscode.window.showWarningMessage(title, { modal: true, detail }, 'Run');
-  if (choice !== 'Run') return;
+async function runWrite(
+  title: string,
+  detail: string,
+  targetRepo: string,
+  action: (repoRoot: string) => Promise<string>,
+  success: string,
+): Promise<void> {
+  if (writeInProgress) {
+    panel?.webview.postMessage({
+      type: 'toast',
+      message: 'Another Git operation is already running. Please wait.',
+      level: 'warn',
+    });
+    return;
+  }
+  const gen = sessionGen;
+  writeInProgress = true;
   try {
-    await action();
-    await refresh(false);
+    const choice = await vscode.window.showWarningMessage(title, { modal: true, detail }, 'Run');
+    if (choice !== 'Run' || disposed || gen !== sessionGen || panelState?.repoRoot !== targetRepo) return;
+    await action(targetRepo);
+    if (!disposed && gen === sessionGen && panelState?.repoRoot === targetRepo) {
+      await refresh(false);
+    }
     vscode.window.setStatusBarMessage(`Git Network Live: ${success}`, 4000);
   } catch (error) {
+    if (disposed || gen !== sessionGen) return;
     const message = error instanceof Error ? error.message : String(error);
     vscode.window.showErrorMessage(`Git Network Live: ${message}`);
     panel?.webview.postMessage({ type: 'toast', message, level: 'error' });
+  } finally {
+    writeInProgress = false;
   }
 }
 
@@ -546,16 +665,18 @@ function getSuppressedSet(repoRoot: string): Set<string> {
 }
 
 async function saveSuppressedSet(repoRoot: string, set: Set<string>): Promise<void> {
-  await extensionContextRef?.globalState.update(`${SUPPRESSED_KEY_PREFIX}${repoRoot}`, Array.from(set));
+  const key = `${SUPPRESSED_KEY_PREFIX}${repoRoot}`;
+  await extensionContextRef?.globalState.update(key, set.size > 0 ? Array.from(set) : undefined);
 }
 
-async function sendFindings(repoRoot: string): Promise<void> {
-  if (!panelState || panelState.repoRoot !== repoRoot) return;
+async function sendFindings(repoRoot: string, gen = sessionGen): Promise<void> {
+  if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
   try {
     const snapshot = await collectRepoSnapshot(repoRoot, { limit: Math.max(settings.initialCommits, 2000) });
-    if (!panelState || panelState.repoRoot !== repoRoot) return;
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     const { findings } = analyzeSnapshot(snapshot);
-    panel?.webview.postMessage({
+    cachedFindingsByRepo.set(repoRoot, findings);
+    panel.webview.postMessage({
       type: 'findings',
       findings,
       suppressed: Array.from(getSuppressedSet(repoRoot)),
@@ -566,12 +687,12 @@ async function sendFindings(repoRoot: string): Promise<void> {
 }
 
 async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
-  if (!panelState) return;
+  if (disposed || !panelState) return;
+  const repoRoot = panelState.repoRoot;
+  const repoName = sanitizeLabel(panelState.repoName);
+
   switch (message.type) {
     case 'ready':
-      // The host may post init before the webview has registered its message
-      // listener. Ask for a fresh update on ready so that initial load cannot
-      // be lost in that race.
       await refresh(false);
       return;
     case 'loadMore':
@@ -583,6 +704,17 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
     case 'fetch':
       await doFetch(true);
       return;
+    case 'setTheme': {
+      settings = { ...settings, theme: message.theme };
+      try {
+        await vscode.workspace
+          .getConfiguration('gitNetworkLive')
+          .update('theme', message.theme, vscode.ConfigurationTarget.Global);
+      } catch {
+        // Ignore config persistence error in restricted/mocked hosts; local state is already updated.
+      }
+      return;
+    }
     case 'toggleFullscreen':
       try {
         await vscode.commands.executeCommand('workbench.action.toggleSidebarVisibility');
@@ -608,14 +740,15 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
       const refLabel = sanitizeLabel(message.ref);
       await runWrite(
         `Checkout ${refLabel}?`,
-        `Checkout ${refLabel} in ${sanitizeLabel(panelState.repoName)}? This changes HEAD and the working tree.`,
-        () => checkout(panelState!.repoRoot, message.ref),
+        `Checkout ${refLabel} in ${repoName}? This changes HEAD and the working tree.`,
+        repoRoot,
+        (target) => checkout(target, message.ref),
         'checkout complete',
       );
       return;
     }
     case 'createBranch': {
-      // VS Code webviews do not support window.prompt(); ask on the host instead (B2).
+      const gen = sessionGen;
       const name =
         message.name?.trim() ||
         (
@@ -625,28 +758,34 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
             ignoreFocusOut: true,
           })
         )?.trim();
-      if (!name) return;
+      if (!name || disposed || gen !== sessionGen || panelState?.repoRoot !== repoRoot) return;
+      const safeName = sanitizeLabel(name);
       await runWrite(
-        `Create branch "${name}"?`,
-        `Create branch "${name}" at ${message.startSha.slice(0, 10)} in ${panelState!.repoName}.`,
-        () => createBranch(panelState!.repoRoot, name, message.startSha),
+        `Create branch "${safeName}"?`,
+        `Create branch "${safeName}" at ${message.startSha.slice(0, 10)} in ${repoName}.`,
+        repoRoot,
+        (target) => createBranch(target, name, message.startSha),
         'branch created',
       );
       return;
     }
-    case 'merge':
+    case 'merge': {
+      const branchLabel = sanitizeLabel(message.branch);
       await runWrite(
-        `Merge ${message.branch} into the current branch?`,
-        `This writes to the current branch in ${panelState!.repoName} and may create merge conflicts.`,
-        () => merge(panelState!.repoRoot, message.branch),
+        `Merge ${branchLabel} into the current branch?`,
+        `This writes to the current branch in ${repoName} and may create merge conflicts.`,
+        repoRoot,
+        (target) => merge(target, message.branch),
         'merge complete',
       );
       return;
+    }
     case 'cherryPick':
       await runWrite(
         `Cherry-pick ${message.sha.slice(0, 10)} onto the current branch?`,
-        `This writes to the current branch in ${panelState!.repoName}.`,
-        () => cherryPick(panelState!.repoRoot, message.sha),
+        `This writes to the current branch in ${repoName}.`,
+        repoRoot,
+        (target) => cherryPick(target, message.sha),
         'cherry-pick complete',
       );
       return;
@@ -657,19 +796,27 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
       await saveExport(message.filename, message.png, 'PNG', ['png']);
       return;
     case 'suppressFinding': {
-      const repoRoot = panelState.repoRoot;
       const set = getSuppressedSet(repoRoot);
       set.add(message.id);
       await saveSuppressedSet(repoRoot, set);
-      void sendFindings(repoRoot);
+      const cached = cachedFindingsByRepo.get(repoRoot);
+      if (cached && panel && panelState?.repoRoot === repoRoot) {
+        panel.webview.postMessage({ type: 'findings', findings: cached, suppressed: Array.from(set) });
+      } else {
+        void sendFindings(repoRoot);
+      }
       return;
     }
     case 'unsuppressFinding': {
-      const repoRoot = panelState.repoRoot;
       const set = getSuppressedSet(repoRoot);
       set.delete(message.id);
       await saveSuppressedSet(repoRoot, set);
-      void sendFindings(repoRoot);
+      const cached = cachedFindingsByRepo.get(repoRoot);
+      if (cached && panel && panelState?.repoRoot === repoRoot) {
+        panel.webview.postMessage({ type: 'findings', findings: cached, suppressed: Array.from(set) });
+      } else {
+        void sendFindings(repoRoot);
+      }
       return;
     }
   }
@@ -680,11 +827,25 @@ async function saveExport(filename: string, data: string, kind: string, extensio
     panel?.webview.postMessage({ type: 'exportError', message: 'Export failed: file is too large.' });
     return;
   }
+  const buffer = Buffer.from(data, 'base64');
+  if (kind === 'PNG' && (buffer.length < PNG_MAGIC.length || !buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC))) {
+    panel?.webview.postMessage({ type: 'exportError', message: 'Export failed: invalid PNG payload.' });
+    return;
+  }
+  if (kind === 'SVG' && !buffer.toString('utf8', 0, Math.min(buffer.length, 256)).trimStart().startsWith('<')) {
+    panel?.webview.postMessage({ type: 'exportError', message: 'Export failed: invalid SVG payload.' });
+    return;
+  }
+
   const ext = extensions[0] ?? 'svg';
   const base = path.basename(filename || `git-network-export.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_');
-  const safeName = base && base !== '.' && base !== '..' ? base : `git-network-export.${ext}`;
+  let safeName = base && base !== '.' && base !== '..' ? base : `git-network-export.${ext}`;
+  if (!safeName.toLowerCase().endsWith(`.${ext}`)) {
+    safeName = `${safeName}.${ext}`;
+  }
+  const defaultDir = panelState?.repoRoot ?? tmpdir();
   const saved = await vscode.window.showSaveDialog({
-    defaultUri: vscode.Uri.file(path.join(tmpdir(), safeName)),
+    defaultUri: vscode.Uri.file(path.join(defaultDir, safeName)),
     filters: { [kind]: extensions },
   });
   if (!saved) {
@@ -692,7 +853,7 @@ async function saveExport(filename: string, data: string, kind: string, extensio
     return;
   }
   try {
-    await vscode.workspace.fs.writeFile(saved, Buffer.from(data, 'base64'));
+    await vscode.workspace.fs.writeFile(saved, buffer);
     panel?.webview.postMessage({ type: 'exportSaved', message: `${kind} exported to ${saved.fsPath}` });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -726,8 +887,10 @@ function stopWatchers(): void {
 
 function scheduleRefresh(): void {
   if (refreshTimer) clearTimeout(refreshTimer);
+  const gen = sessionGen;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
+    if (disposed || gen !== sessionGen) return;
     void refresh(true);
   }, DEBOUNCE_MS);
 }

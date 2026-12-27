@@ -1,13 +1,11 @@
+import { randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import * as vscode from 'vscode';
 import { isWebviewToHost, type WebviewToHost } from './types';
 
 export function createNonce(): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  const bytes = new Uint8Array(24);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => chars[byte % chars.length]).join('');
+  return randomBytes(24).toString('base64url');
 }
 
 function loadInlineCss(extensionUri: vscode.Uri): string {
@@ -21,7 +19,7 @@ function loadInlineCss(extensionUri: vscode.Uri): string {
 export function createGraphPanel(
   extensionUri: vscode.Uri,
   title: string,
-  onMessage: (message: WebviewToHost) => void,
+  onMessage: (message: WebviewToHost) => void | Promise<void>,
   cacheVersion = '',
 ): vscode.WebviewPanel {
   const distRoot = vscode.Uri.joinPath(extensionUri, 'webview', 'dist');
@@ -52,7 +50,8 @@ export function createGraphPanel(
     panel.webview.cspSource,
   );
   panel.webview.onDidReceiveMessage((raw: unknown) => {
-    if (isWebviewToHost(raw)) onMessage(raw);
+    if (!isWebviewToHost(raw)) return;
+    void Promise.resolve(onMessage(raw)).catch(() => undefined);
   });
 
   return panel;
@@ -75,6 +74,7 @@ export function getWebviewHtml(
 ): string {
   const style = withCache(styleUri, cacheVersion);
   const script = withCache(scriptUri, cacheVersion);
+  const safeInlineCss = inlineCss.replace(/<\/style/gi, '<\\/style');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -91,7 +91,7 @@ export function getWebviewHtml(
     .canvas-viewport { position: absolute !important; inset: 0 !important; overflow: hidden !important; }
     .network-svg { display: block !important; }
   </style>
-  ${inlineCss ? `<style>\n${inlineCss}\n  </style>` : `<link rel="stylesheet" href="${style}" />`}
+  ${safeInlineCss ? `<style>\n${safeInlineCss}\n  </style>` : `<link rel="stylesheet" href="${style}" />`}
   <title>Git Network</title>
 </head>
 <body>

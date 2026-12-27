@@ -31,7 +31,11 @@ function initRepo(): string {
 
 afterEach(() => {
   while (repos.length) {
-    rmSync(repos.pop()!, { recursive: true, force: true });
+    try {
+      rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows handle release
+    }
   }
 });
 
@@ -93,11 +97,16 @@ describe('CLI (headless JSON)', () => {
     const io = { out: (s: string) => out.push(s), err: (s: string) => err.push(s) };
 
     expect(await runCli(['--help'], io)).toBe(0);
+    expect(await runCli(['--version'], io)).toBe(0);
+    expect(out.at(-1)).toMatch(/^\d+\.\d+\.\d+/);
     expect(await runCli([], io)).toBe(2);
     expect(await runCli(['bogus'], io)).toBe(2);
     expect(await runCli(['explain'], io)).toBe(2);
     expect(await runCli(['health', '--fail-on', 'nope'], io)).toBe(2);
     expect(await runCli(['health', '--limit', '0'], io)).toBe(2);
+    expect(await runCli(['health', '--limit', '10abc'], io)).toBe(2);
+    expect(await runCli(['findings', '--rule', 'not-a-real-rule'], io)).toBe(2);
+    expect(await runCli(['findings', '--cursor', 'abc'], io)).toBe(2);
 
     const notARepo = mkdtempSync(join(tmpdir(), 'gnl-no-repo-'));
     repos.push(notARepo);

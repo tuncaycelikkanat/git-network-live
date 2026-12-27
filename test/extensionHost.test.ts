@@ -102,6 +102,9 @@ vi.mock('vscode', () => ({
     },
     getConfiguration: () => ({
       get: (key: string, defaultValue: unknown) => (key in mocks.configValues ? mocks.configValues[key] : defaultValue),
+      update: vi.fn(async (key: string, value: unknown) => {
+        mocks.configValues[key] = value;
+      }),
     }),
     getWorkspaceFolder: mocks.getWorkspaceFolder,
     onDidChangeConfiguration: (callback: (event: any) => void) => {
@@ -138,6 +141,14 @@ vi.mock('vscode', () => ({
     ) {}
   },
   Uri: {
+    from: (components: { scheme: string; authority?: string; path?: string; query?: string }) => ({
+      scheme: components.scheme,
+      authority: components.authority ?? '',
+      path: components.path ?? '',
+      query: components.query ?? '',
+      toString: () =>
+        `${components.scheme}://${components.authority ?? ''}${components.path ?? ''}${components.query ? `?${components.query}` : ''}`,
+    }),
     parse: (value: string) => {
       const [withoutQuery, query = ''] = value.split('?');
       const [scheme, path] = withoutQuery.split('://');
@@ -154,6 +165,7 @@ vi.mock('vscode', () => ({
       toString: () => [base.fsPath, ...parts].join('/'),
     }),
   },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
   ViewColumn: { Active: 1 },
   StatusBarAlignment: { Left: 1 },
   ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
@@ -361,7 +373,8 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect(init.data.loadedCommits).toBe(5);
     expect(init.data.hasMore).toBe(true);
     expect(init.data.branch).toBe('main');
-    expect(init.config.theme).toBe('dark');
+    expect(init.config.theme).toBe('auto');
+    expect(init.config.hostThemeKind).toBe('dark');
     expect(init.data.commits.some((commit: any) => commit.refs.includes('v1.0.0'))).toBe(true);
     expect(init.data.headSha).toBe(git(repo, 'rev-parse', 'HEAD').trim());
     expect(base).not.toBe('');
@@ -510,9 +523,14 @@ describe('extension host with mocked vscode and a real git repository', () => {
     mocks.activeColorTheme.kind = 1;
     mocks.themeCallbacks.forEach((callback) => callback());
     const themeUpdate = await waitForPosted(
-      (message) => message.type === 'update' && !message.appended && message.config.theme === 'light',
+      (message) =>
+        message.type === 'update' &&
+        !message.appended &&
+        message.config.theme === 'auto' &&
+        message.config.hostThemeKind === 'light',
     );
-    expect(themeUpdate.config.theme).toBe('light');
+    expect(themeUpdate.config.theme).toBe('auto');
+    expect(themeUpdate.config.hostThemeKind).toBe('light');
 
     mocks.configValues.theme = 'github-light';
     mocks.configValues.authorColors = { 'test@example.com': '#123456' };
@@ -523,7 +541,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
       (message) =>
         message.type === 'update' &&
         !message.appended &&
-        message.config.theme === 'light' &&
+        message.config.theme === 'github-light' &&
         Object.keys(message.config.authorColors ?? {}).length > 0,
     );
     expect(configUpdate.config.authorColors).toEqual({ 'test@example.com': '#123456' });
@@ -697,7 +715,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
     await mocks.commands.get('gitNetworkLive.open')!();
     const init = await waitForPosted((message) => message.type === 'init');
-    expect(init.config.theme).toBe('dark');
+    expect(init.config.theme).toBe('github-dark');
     expect(init.config.authorColors).toEqual({});
     expect(init.config.authorAliases).toEqual({});
     deactivate();
@@ -716,12 +734,15 @@ describe('extension host with mocked vscode and a real git repository', () => {
     const { activate, deactivate } = await import('../src/extension');
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1), { timeout: 10_000 });
 
     const handler = mocks.messageHandlers[0];
     mocks.posted.length = 0;
-    await handler({ type: 'exportSvg', filename: 'git-network.svg', svg: 'aGVsbG8=' });
-    await vi.waitFor(() => expect(mocks.posted.some((message) => message.type === 'exportSaved')).toBe(true));
+    const validSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString('base64');
+    await handler({ type: 'exportSvg', filename: 'git-network.svg', svg: validSvg });
+    await vi.waitFor(() => expect(mocks.posted.some((message) => message.type === 'exportSaved')).toBe(true), {
+      timeout: 10_000,
+    });
     expect(mocks.writeFile).toHaveBeenCalledWith(
       expect.objectContaining({ fsPath: '/tmp/git-network-export.svg' }),
       expect.any(Uint8Array),

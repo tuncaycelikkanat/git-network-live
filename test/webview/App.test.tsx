@@ -23,7 +23,14 @@ const open = async (data = initialData, themeConfig = config) => {
   await waitFor(() => expect(document.querySelectorAll('g[data-node]').length).toBeGreaterThan(0));
 };
 
-const nodes = () => Array.from(document.querySelectorAll('g[data-node]'));
+const nodes = () => Array.from(document.querySelectorAll<SVGElement>('g[data-node]'));
+const findLastMessage = <T extends WebviewToHost['type']>(type: T): Extract<WebviewToHost, { type: T }> | undefined => {
+  for (let i = posted.length - 1; i >= 0; i -= 1) {
+    const item = posted[i];
+    if (item.type === type) return item as Extract<WebviewToHost, { type: T }>;
+  }
+  return undefined;
+};
 const ownerCounts = () =>
   Array.from(document.querySelectorAll('.owner-count')).map((element) => Number(element.textContent));
 
@@ -132,11 +139,7 @@ describe('App integration', () => {
     fireEvent.click(nodes()[1], { metaKey: true });
 
     await waitFor(() => expect(posted.some((message) => message.type === 'loadCompareFiles')).toBe(true));
-    const request = posted.findLast((message) => message.type === 'loadCompareFiles') as {
-      type: 'loadCompareFiles';
-      a: string;
-      b: string;
-    };
+    const request = findLastMessage('loadCompareFiles')!;
     expect(new Set([request.a, request.b])).toEqual(new Set([first.sha, second.sha]));
 
     send({ type: 'compareFiles', a: request.a, b: request.b, files: makeCompareFiles() });
@@ -162,11 +165,7 @@ describe('App integration', () => {
       )!,
     );
     await waitFor(() => expect(posted.some((message) => message.type === 'loadCompareFiles')).toBe(true));
-    const request = posted.findLast((message) => message.type === 'loadCompareFiles') as {
-      type: 'loadCompareFiles';
-      a: string;
-      b: string;
-    };
+    const request = findLastMessage('loadCompareFiles')!;
     expect(request.b).toBe(initialData.headSha);
     send({ type: 'compareFiles', a: request.a, b: request.b, files: makeCompareFiles() });
     await waitFor(() => expect(document.querySelectorAll('.file-row').length).toBe(3));
@@ -334,17 +333,22 @@ describe('App integration', () => {
     window.dispatchEvent(new MessageEvent('message', { data: null }));
 
     await open(initialData, { ...config, theme: 'github-light' });
-    expect(document.body.dataset.theme).toBe('light');
+    expect(document.body.dataset.theme).toBe('github-light');
+    expect(document.body.classList.contains('theme-light')).toBe(true);
     await open(initialData, { ...config, theme: 'github-dark' });
-    expect(document.body.dataset.theme).toBe('dark');
+    expect(document.body.dataset.theme).toBe('github-dark');
+    expect(document.body.classList.contains('theme-light')).toBe(false);
+    await open(initialData, { ...config, theme: 'tokyo-night' });
+    expect(document.body.dataset.theme).toBe('tokyo-night');
     await open(initialData, { ...config, theme: 'dark' });
-    expect(document.body.dataset.theme).toBe('dark');
+    expect(document.body.dataset.theme).toBe('github-dark');
     await open(initialData, { ...config, theme: 'light' });
-    expect(document.body.dataset.theme).toBe('light');
+    expect(document.body.dataset.theme).toBe('github-light');
 
     document.body.classList.add('vscode-light');
-    await open(initialData, { ...config, theme: 'auto' });
-    expect(document.body.dataset.theme).toBe('light');
+    await open(initialData, { ...config, theme: 'auto', hostThemeKind: 'light' });
+    expect(document.body.dataset.theme).toBe('auto');
+    expect(document.body.classList.contains('theme-light')).toBe(true);
   });
 
   it('toggles both compare slots and clears them', async () => {

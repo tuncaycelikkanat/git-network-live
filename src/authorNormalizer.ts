@@ -142,22 +142,29 @@ export class AuthorRegistry {
   }
 
   resolve(rawName: string, rawEmail: string): AuthorIdentity {
-    const name = (rawName ?? '').trim() || 'Unknown';
+    const trimmedRawName = (rawName ?? '').trim();
+    const hasRealName = trimmedRawName.length > 0;
+    const name = trimmedRawName || 'Unknown';
     const email = (rawEmail ?? '').trim();
     const foldedEmail = email.toLowerCase();
-    const foldedName = normalizeName(name);
-    const loose = looseName(name);
+    const foldedName = hasRealName ? normalizeName(name) : '';
+    const loose = hasRealName ? looseName(name) : '';
     const aliasCanonical = this.lookupAlias(foldedEmail, foldedName);
+    const aliasLoose = aliasCanonical ? looseName(aliasCanonical) : '';
 
     let identity: AuthorIdentity | undefined;
 
     if (aliasCanonical) {
-      const aliasId = this.byLoose.get(looseName(aliasCanonical));
+      const aliasId = aliasLoose ? this.byLoose.get(aliasLoose) : undefined;
       if (aliasId) identity = this.identities.get(aliasId);
-      if (!identity) {
+      if (!identity && foldedEmail) {
         const canonicalEmail = this.byEmail.get(foldedEmail);
         if (canonicalEmail) identity = this.identities.get(canonicalEmail);
       }
+    }
+
+    if (!identity && !hasRealName && !foldedEmail) {
+      identity = this.identities.get('name:unknown');
     }
 
     if (!identity && foldedEmail) {
@@ -186,6 +193,7 @@ export class AuthorRegistry {
       }
       if (foldedEmail) this.byEmail.set(foldedEmail, identity.key);
       if (loose) this.byLoose.set(loose, identity.key);
+      if (aliasLoose) this.byLoose.set(aliasLoose, identity.key);
       const noreplyUser = foldedEmail ? parseGithubNoreply(foldedEmail) : null;
       if (noreplyUser) {
         const userLoose = looseName(noreplyUser);
@@ -202,7 +210,9 @@ export class AuthorRegistry {
     }
 
     const id =
-      foldedEmail && !parseGithubNoreply(foldedEmail) ? foldedEmail : `name:${loose || foldedEmail || foldedName}`;
+      foldedEmail && !parseGithubNoreply(foldedEmail)
+        ? foldedEmail
+        : `name:${loose || aliasLoose || foldedEmail || foldedName || 'unknown'}`;
     const colors = this.colorsFor(id, foldedEmail, foldedName);
     const paletteIndex = hashString(id) % AUTHOR_COLORS.length;
     const created: AuthorIdentity = {
@@ -216,6 +226,7 @@ export class AuthorRegistry {
     this.identities.set(id, created);
     if (foldedEmail) this.byEmail.set(foldedEmail, id);
     if (loose) this.byLoose.set(loose, id);
+    if (aliasLoose) this.byLoose.set(aliasLoose, id);
     const noreplyUser = foldedEmail ? parseGithubNoreply(foldedEmail) : null;
     if (noreplyUser) {
       const userLoose = looseName(noreplyUser);
@@ -235,7 +246,8 @@ export class AuthorRegistry {
       this.colors.get(foldTurkish(foldedName)) ??
       '';
     if (!override || !isValidHexColor(override)) return null;
-    const light = DARK_TO_LIGHT[override] ?? AUTHOR_COLORS_LIGHT[hashString(id) % AUTHOR_COLORS_LIGHT.length];
+    const light =
+      DARK_TO_LIGHT[override.toLowerCase()] ?? AUTHOR_COLORS_LIGHT[hashString(id) % AUTHOR_COLORS_LIGHT.length];
     return { color: override, colorLight: light };
   }
 

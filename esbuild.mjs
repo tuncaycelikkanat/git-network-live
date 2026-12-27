@@ -1,6 +1,7 @@
-import { rmSync } from 'fs';
+import { chmodSync, readFileSync, rmSync } from 'fs';
 import * as esbuild from 'esbuild';
 
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 const watch = process.argv.includes('--watch');
 const common = {
   bundle: true,
@@ -8,6 +9,9 @@ const common = {
   sourcemap: watch,
   logLevel: 'info',
   target: 'es2022',
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+  },
 };
 
 const extensionConfig = {
@@ -49,9 +53,21 @@ const webviewConfig = {
   jsx: 'automatic',
   jsxImportSource: 'preact',
   define: {
+    ...common.define,
     'process.env.NODE_ENV': '"production"',
   },
 };
+
+function ensureExecutable(files) {
+  if (process.platform === 'win32') return;
+  for (const file of files) {
+    try {
+      chmodSync(file, 0o755);
+    } catch {
+      // ignore if file does not exist yet
+    }
+  }
+}
 
 async function run() {
   if (!watch) {
@@ -80,6 +96,7 @@ async function run() {
   await esbuild.build(cliConfig);
   await esbuild.build(mcpConfig);
   await esbuild.build(webviewConfig);
+  ensureExecutable(['out/cli.js', 'out/mcp.js']);
   console.log('built out/extension.js, out/cli.js, out/mcp.js and webview/dist/webview.js');
 }
 
