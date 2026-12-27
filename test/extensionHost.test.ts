@@ -446,8 +446,13 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('main');
 
     mocks.showWarningMessage.mockResolvedValue('Run');
+    mocks.setStatusBarMessage.mockClear();
     await handler({ type: 'createBranch', name: 'host-feature', startSha: base });
-    await vi.waitFor(() => expect(git(repo, 'rev-parse', 'host-feature').trim()).toBe(base));
+    await vi.waitFor(
+      () => expect(mocks.setStatusBarMessage).toHaveBeenCalledWith('Git Network Live: branch created', 4000),
+      { timeout: 10_000 },
+    );
+    expect(git(repo, 'rev-parse', 'host-feature').trim()).toBe(base);
 
     write(repo, 'host-feature.txt', 'host feature\n');
     git(repo, 'checkout', '-q', 'host-feature');
