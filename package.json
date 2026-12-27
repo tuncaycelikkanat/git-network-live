@@ -2,7 +2,7 @@
   "name": "git-network-live",
   "displayName": "Git Network Live",
   "description": "Real-time, multi-author swimlane network graph for any local Git repository.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "bin": {
     "git-network-live": "./out/cli.js"
   },
