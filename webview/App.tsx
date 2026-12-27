@@ -92,6 +92,7 @@ export function App() {
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 1 });
   const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
   const [focusToken, setFocusToken] = useState(0);
+  const [focusTarget, setFocusTarget] = useState<{ sha: string; seq: number } | null>(null);
   const [fitToken, setFitToken] = useState(1);
   const [themePreference, setThemePreference] = useState<ThemePreference>('auto');
   const [hostThemeKind, setHostThemeKind] = useState<HostThemeKind | undefined>(undefined);
@@ -634,6 +635,7 @@ export function App() {
         return;
       }
       setShowFindings(false);
+      setFocusTarget((prev) => ({ sha: target.sha, seq: (prev?.seq ?? 0) + 1 }));
       selectCommit(target.sha, false);
     },
     [selectCommit, showToast],
@@ -784,6 +786,7 @@ export function App() {
             hasActiveFilters={Boolean(search.trim() || authorFilter.size || branchFilter.size || dateFrom || dateTo)}
             onSizeChange={setCanvasSize}
             focusToken={focusToken}
+            focusTarget={focusTarget}
             fitToken={fitToken}
             fullscreen={fullscreen}
             loadMoreStep={config?.loadMoreStep ?? 250}
@@ -819,7 +822,10 @@ export function App() {
             setFilesError(null);
             setCompareError(null);
           }}
-          onSelectSha={(sha) => selectCommit(sha, false)}
+          onSelectSha={(sha) => {
+            setFocusTarget((prev) => ({ sha, seq: (prev?.seq ?? 0) + 1 }));
+            selectCommit(sha, false);
+          }}
           onOpenDiff={openDiff}
         />
       ) : null}
@@ -844,6 +850,7 @@ export function App() {
           commit={currentCommit}
           targetRef={contextMenu.targetRef}
           currentBranch={currentBranch}
+          headSha={headSha}
           onClose={() => setContextMenu(null)}
           onAction={runContextAction}
         />

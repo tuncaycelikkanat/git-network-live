@@ -2,6 +2,17 @@
 
 A 100% local, real-time, multi-author horizontal Git network graph for **VS Code** and **Antigravity**, paired with a read-only **repository health analyzer**, **CLI**, and **MCP server** for AI agents.
 
+![Git Network Live — Tokyo Night with 10-Theme Picker](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-tokyo-night.png)
+
+<details>
+<summary>More screenshots (Catppuccin Mocha + Findings Drawer, Solarized Light)</summary>
+
+![Catppuccin Mocha with Findings Drawer](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-catppuccin-findings.png)
+
+![Solarized Light Theme](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-solarized-light.png)
+
+</details>
+
 ## Highlights
 
 - **100% Local & Private:** Zero external APIs, OAuth, GitHub tokens, CDNs, or telemetry.
