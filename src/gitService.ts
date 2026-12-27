@@ -570,7 +570,7 @@ export async function createBranch(repoPath: string, name: string, startSha: str
 
 export async function merge(repoPath: string, branch: string): Promise<string> {
   assertRev(branch);
-  return execGit(repoPath, ['merge', '--no-edit', '--end-of-options', branch], 180_000);
+  return execGit(repoPath, ['merge', '--no-edit', branch], 180_000);
 }
 
 export async function cherryPick(repoPath: string, sha: string): Promise<string> {
