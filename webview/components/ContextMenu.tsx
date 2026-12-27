@@ -11,14 +11,16 @@ interface ContextMenuProps {
   commit: Commit;
   targetRef: string;
   currentBranch: string | null;
+  headSha?: string | null;
   onClose: () => void;
   onAction: (action: ContextAction) => void;
 }
 
-export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, onAction }: ContextMenuProps) {
+export function ContextMenu({ x, y, commit, targetRef, currentBranch, headSha, onClose, onAction }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const isDetached = currentBranch === null;
   const canMerge = !isDetached && targetRef !== currentBranch;
+  const canCompareHead = headSha === undefined ? true : Boolean(headSha) && commit.sha !== headSha;
   const left = Math.max(8, Math.min(x, window.innerWidth - 252));
   const top = Math.max(8, Math.min(y, window.innerHeight - 300));
 
@@ -82,7 +84,13 @@ export function ContextMenu({ x, y, commit, targetRef, currentBranch, onClose, o
       <button type="button" role="menuitem" onClick={() => run('copyMessage')}>
         Copy message
       </button>
-      <button type="button" role="menuitem" disabled={!commit.parents.length} onClick={() => run('compareHead')}>
+      <button
+        type="button"
+        role="menuitem"
+        disabled={!canCompareHead}
+        title={!canCompareHead ? 'Commit is already HEAD or HEAD is unavailable' : undefined}
+        onClick={() => run('compareHead')}
+      >
         Compare with HEAD
       </button>
       <div className="context-sep" />
