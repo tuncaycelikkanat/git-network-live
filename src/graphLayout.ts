@@ -176,9 +176,15 @@ interface BranchAssignment {
 function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>): BranchAssignment {
   const bySha = new Map(commits.map((c) => [c.sha, c]));
   const hasChild = new Set<string>();
+  const childrenByParent = new Map<string, LayoutCommit[]>();
   for (const commit of commits) {
     for (const p of commit.parents) {
-      if (bySha.has(p)) hasChild.add(p);
+      if (bySha.has(p)) {
+        hasChild.add(p);
+        const list = childrenByParent.get(p);
+        if (list) list.push(commit);
+        else childrenByParent.set(p, [commit]);
+      }
     }
   }
 
@@ -199,6 +205,8 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
     shas: string[];
     minX: number;
     maxX: number;
+    spanMinX: number;
+    spanMaxX: number;
     priority: number;
     label?: string;
   }> = [];
@@ -226,14 +234,44 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
       shas,
       minX,
       maxX,
+      spanMinX: minX,
+      spanMaxX: maxX,
       priority: refPriority(start.refs),
       label: primaryRefLabel(start.refs),
     });
   }
 
-  // Pack chains onto horizontal rails without horizontal overlap (with padding).
-  const RAIL_PAD = 42;
-  const railSpans: Array<Array<{ minX: number; maxX: number }>> = [];
+  // Extend each chain's reserved horizontal span to include cross-chain fork-in
+  // and merge-out segments so horizontal edges never run through another branch's nodes.
+  for (const chain of chains) {
+    let spanMinX = chain.minX;
+    let spanMaxX = chain.maxX;
+
+    // Fork-in extension (left): oldest commit's first parent on another chain.
+    const tail = bySha.get(chain.shas[chain.shas.length - 1]);
+    const forkParentSha = tail?.parents[0];
+    if (forkParentSha && bySha.has(forkParentSha) && chainBySha.get(forkParentSha) !== chain.id) {
+      spanMinX = Math.min(spanMinX, xBySha.get(forkParentSha) ?? spanMinX);
+    }
+
+    // Merge-out extension (right): second+ parent merged into a child on another chain.
+    for (const sha of chain.shas) {
+      const children = childrenByParent.get(sha);
+      if (!children) continue;
+      for (const child of children) {
+        if (chainBySha.get(child.sha) !== chain.id && child.parents[0] !== sha) {
+          spanMaxX = Math.max(spanMaxX, xBySha.get(child.sha) ?? spanMaxX);
+        }
+      }
+    }
+
+    chain.spanMinX = spanMinX;
+    chain.spanMaxX = spanMaxX;
+  }
+
+  // Pack chains onto horizontal rails without corridor or node overlap.
+  const NODE_PAD = 28;
+  const railSpans: Array<Array<{ minX: number; maxX: number; spanMinX: number; spanMaxX: number }>> = [];
   const railByChain = new Map<number, number>();
   const railLabels = new Map<number, string>();
 
@@ -247,7 +285,15 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
   const hasDevelopRail = chains.some((c) => c.priority === 1);
   const featureStartRail = (hasMainRail ? 1 : 0) + (hasDevelopRail ? 1 : 0);
 
-  for (const chain of chains) {
+  // Pack primary chains first, then feature chains in left-to-right interval order
+  // (earliest-starting, shortest/earliest-finishing first) for clean nested rails.
+  const primaryChains = chains.filter((c) => c.priority <= 1);
+  const sortedFeatureChains = chains
+    .filter((c) => c.priority >= 2)
+    .sort((a, b) => a.spanMinX - b.spanMinX || a.spanMaxX - b.spanMaxX || a.minX - b.minX || a.id - b.id);
+  const packOrder = [...primaryChains, ...sortedFeatureChains];
+
+  for (const chain of packOrder) {
     const isLocalMainChain =
       chain.priority === 0 &&
       chain.shas.some((sha) => /^(main|master)$/i.test(primaryRefLabel(bySha.get(sha)?.refs) ?? ''));
@@ -266,9 +312,11 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
     }
     let chosen = -1;
     for (let r = startRail; r < railSpans.length; r += 1) {
-      const overlaps = railSpans[r].some(
-        (span) => !(chain.maxX + RAIL_PAD < span.minX || chain.minX - RAIL_PAD > span.maxX),
-      );
+      const overlaps = railSpans[r].some((span) => {
+        const corridorOverlaps = chain.spanMinX < span.spanMaxX - 1 && span.spanMinX < chain.spanMaxX - 1;
+        const nodesTooClose = chain.minX - NODE_PAD <= span.maxX && span.minX - NODE_PAD <= chain.maxX;
+        return corridorOverlaps || nodesTooClose;
+      });
       if (!overlaps) {
         chosen = r;
         break;
@@ -278,7 +326,12 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
       chosen = railSpans.length;
       railSpans.push([]);
     }
-    railSpans[chosen].push({ minX: chain.minX, maxX: chain.maxX });
+    railSpans[chosen].push({
+      minX: chain.minX,
+      maxX: chain.maxX,
+      spanMinX: chain.spanMinX,
+      spanMaxX: chain.spanMaxX,
+    });
     railByChain.set(chain.id, chosen);
     if (chain.label && !railLabels.has(chosen)) {
       railLabels.set(chosen, chain.label);
@@ -287,15 +340,20 @@ function assignBranchRails(commits: LayoutCommit[], xBySha: Map<string, number>)
 
   const railBySha = new Map<string, number>();
   const railColorBySha = new Map<string, { dark: string; light: string }>();
+  const featureColorIndices = hasDevelopRail ? [1, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6, 7];
+  let featureIdx = 0;
 
-  for (const chain of chains) {
+  for (const chain of packOrder) {
     const rail = railByChain.get(chain.id) ?? 0;
-    const colorIdx =
-      chain.priority === 0
-        ? 0
-        : chain.priority === 1
-          ? 2
-          : ((chain.id + (rail % 2)) % (BRANCH_COLORS_DARK.length - 1)) + 1;
+    let colorIdx: number;
+    if (chain.priority === 0) {
+      colorIdx = 0;
+    } else if (chain.priority === 1) {
+      colorIdx = 2;
+    } else {
+      colorIdx = featureColorIndices[featureIdx % featureColorIndices.length];
+      featureIdx += 1;
+    }
     const colors = {
       dark: BRANCH_COLORS_DARK[colorIdx],
       light: BRANCH_COLORS_LIGHT[colorIdx],
@@ -625,10 +683,16 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     childSide: 'above' | 'below' | 'same';
   }
   const pendingEdges: PendingEdge[] = [];
-  const mergeInBelow = new Set<string>();
-  const mergeInAbove = new Set<string>();
-  const forkOutBelow = new Set<string>();
-  const forkOutAbove = new Set<string>();
+  const ports = new Map<string, { merges: number[]; forks: number[] }>();
+  const getPortBucket = (sha: string, side: 'above' | 'below') => {
+    const key = `${sha}:${side}`;
+    let bucket = ports.get(key);
+    if (!bucket) {
+      bucket = { merges: [], forks: [] };
+      ports.set(key, bucket);
+    }
+    return bucket;
+  };
 
   for (const commit of commits) {
     const child = nodes.get(commit.sha);
@@ -643,12 +707,11 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
       const parentSide = Math.abs(dy) < 1 ? 'same' : dy > 0 ? 'below' : 'above';
       const childSide = Math.abs(dy) < 1 ? 'same' : dy > 0 ? 'above' : 'below';
 
-      if (kind === 'merge') {
-        if (childSide === 'below') mergeInBelow.add(commit.sha);
-        if (childSide === 'above') mergeInAbove.add(commit.sha);
-      } else if (kind === 'fork') {
-        if (parentSide === 'below') forkOutBelow.add(parentSha);
-        if (parentSide === 'above') forkOutAbove.add(parentSha);
+      const idx = pendingEdges.length;
+      if (kind === 'merge' && childSide !== 'same') {
+        getPortBucket(commit.sha, childSide).merges.push(idx);
+      } else if (kind === 'fork' && parentSide !== 'same') {
+        getPortBucket(parentSha, parentSide).forks.push(idx);
       }
 
       pendingEdges.push({
@@ -665,29 +728,40 @@ export function buildGraphLayout(commits: LayoutCommit[], options: LayoutOptions
     });
   }
 
-  const edges: LayoutEdge[] = pendingEdges.map((item) => {
-    let portOffsetX = 0;
-    if (item.kind === 'merge') {
-      const collides =
-        (item.childSide === 'below' && forkOutBelow.has(item.childSha)) ||
-        (item.childSide === 'above' && forkOutAbove.has(item.childSha));
-      if (collides) portOffsetX = -5.5;
-    } else if (item.kind === 'fork') {
-      const collides =
-        (item.parentSide === 'below' && mergeInBelow.has(item.parentSha)) ||
-        (item.parentSide === 'above' && mergeInAbove.has(item.parentSha));
-      if (collides) portOffsetX = 5.5;
-    }
+  const portOffsetByEdge = new Array<number>(pendingEdges.length).fill(0);
+  for (const bucket of ports.values()) {
+    const n = bucket.merges.length + bucket.forks.length;
+    if (n <= 1) continue;
+    bucket.merges.sort(
+      (a, b) =>
+        Math.abs(pendingEdges[a].child.y - pendingEdges[a].parent.y) -
+        Math.abs(pendingEdges[b].child.y - pendingEdges[b].parent.y),
+    );
+    bucket.forks.sort(
+      (a, b) =>
+        Math.abs(pendingEdges[b].child.y - pendingEdges[b].parent.y) -
+        Math.abs(pendingEdges[a].child.y - pendingEdges[a].parent.y),
+    );
+    const ordered = [...bucket.merges, ...bucket.forks];
+    const step =
+      ordered.length === 2
+        ? bucket.merges.length === 1 && bucket.forks.length === 1
+          ? 11
+          : 4
+        : Math.min(4, 14 / (ordered.length - 1));
+    ordered.forEach((edgeIdx, slotIdx) => {
+      portOffsetByEdge[edgeIdx] = Math.max(-7.5, Math.min(7.5, (slotIdx - (ordered.length - 1) / 2) * step));
+    });
+  }
 
-    return {
-      from: item.parentSha,
-      to: item.childSha,
-      path: routeEdgeForward(item.parent, item.child, item.kind, portOffsetX),
-      color: item.color,
-      colorLight: item.colorLight,
-      kind: item.kind,
-    };
-  });
+  const edges: LayoutEdge[] = pendingEdges.map((item, idx) => ({
+    from: item.parentSha,
+    to: item.childSha,
+    path: routeEdgeForward(item.parent, item.child, item.kind, portOffsetByEdge[idx]),
+    color: item.color,
+    colorLight: item.colorLight,
+    kind: item.kind,
+  }));
 
   let maxX = 0;
   for (const node of nodes.values()) maxX = Math.max(maxX, node.x);
