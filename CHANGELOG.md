@@ -2,6 +2,15 @@
 
 All notable changes to **Git Network Live** are documented here.
 
+## [1.6.3] — 2026-12-28
+
+### Fixed
+
+- **Cross-Chain Corridor Reservation (`assignBranchRails`):** Extend each branch chain's reserved horizontal span to include fork-in and merge-out corridors so horizontal merge edges never pass through another branch's commits.
+- **Multi-Edge Vertical Port Fan-Out:** Generalize per-node-side vertical port distribution so multiple incoming merges or outgoing forks sharing the same side of a commit node never overlap or cross.
+- **Sequential PR Rail Continuity:** Separate corridor overlap checks from node proximity padding (`NODE_PAD = 28`) and pack feature chains left-to-right (shortest/earliest-finishing first) so sequential PRs stay on one flat rail without zig-zagging while shorter parallel branches nest closer to `develop`.
+- **Distinct Feature Branch Colors:** Avoid `develop` green for feature branches when a `develop` rail is present and cycle feature colors in left-to-right pack order so adjacent branches are visually distinct.
+
 ## [1.6.2] — 2026-12-27
 
 ### Added

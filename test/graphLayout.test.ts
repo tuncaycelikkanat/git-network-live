@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AUTHOR_COLORS } from '../src/authorNormalizer';
-import { buildGraphLayout, type LayoutCommit } from '../src/graphLayout';
+import { BRANCH_COLORS_DARK, buildGraphLayout, type LayoutCommit } from '../src/graphLayout';
 
 const base = (overrides: Partial<LayoutCommit>): LayoutCommit => ({
   sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -504,5 +504,209 @@ describe('graphLayout', () => {
 
     const authorLayout = buildGraphLayout([child, parent], { layoutMode: 'author' });
     expect(authorLayout.nodes.get(child.sha)!.x).toBeGreaterThan(authorLayout.nodes.get(parent.sha)!.x);
+  });
+
+  it('separates feature branches onto different rails when a merge-out corridor overlaps the next branch', () => {
+    const devBase = base({
+      sha: '5000000000000000000000000000000000000001',
+      date: 1_700_000_000_000,
+    });
+    const a1 = base({
+      sha: '5000000000000000000000000000000000000002',
+      parents: [devBase.sha],
+      date: 1_700_001_000_000,
+    });
+    const a2 = base({
+      sha: '5000000000000000000000000000000000000003',
+      parents: [a1.sha],
+      date: 1_700_002_000_000,
+      refs: ['origin/fix/branch-a'],
+    });
+    const b1 = base({
+      sha: '5000000000000000000000000000000000000004',
+      parents: [devBase.sha],
+      date: 1_700_003_000_000,
+    });
+    const b2 = base({
+      sha: '5000000000000000000000000000000000000005',
+      parents: [b1.sha],
+      date: 1_700_004_000_000,
+      refs: ['origin/fix/branch-b'],
+    });
+    const mergeA = base({
+      sha: '5000000000000000000000000000000000000006',
+      parents: [devBase.sha, a2.sha],
+      date: 1_700_005_000_000,
+    });
+    const mergeB = base({
+      sha: '5000000000000000000000000000000000000007',
+      parents: [mergeA.sha, b2.sha],
+      date: 1_700_006_000_000,
+      refs: ['develop'],
+    });
+
+    const layout = buildGraphLayout([mergeB, mergeA, b2, b1, a2, a1, devBase], { layoutMode: 'branch' });
+    expect(layout.nodes.get(a2.sha)!.railIndex).not.toBe(layout.nodes.get(b2.sha)!.railIndex);
+  });
+
+  it('fans out multiple outgoing forks on the same side with distinct starting X coordinates', () => {
+    const devBase = base({
+      sha: '6000000000000000000000000000000000000001',
+      date: 1_700_000_000_000,
+    });
+    const devTip = base({
+      sha: '6000000000000000000000000000000000000002',
+      parents: [devBase.sha],
+      date: 1_700_005_000_000,
+      refs: ['develop'],
+    });
+    const feat1 = base({
+      sha: '6000000000000000000000000000000000000003',
+      parents: [devBase.sha],
+      date: 1_700_001_000_000,
+      refs: ['feat/one'],
+    });
+    const feat2 = base({
+      sha: '6000000000000000000000000000000000000004',
+      parents: [devBase.sha],
+      date: 1_700_002_000_000,
+      refs: ['feat/two'],
+    });
+
+    const layout = buildGraphLayout([devTip, feat2, feat1, devBase], { layoutMode: 'branch' });
+    const node1 = layout.nodes.get(feat1.sha)!;
+    const node2 = layout.nodes.get(feat2.sha)!;
+    expect(node1.y).not.toBe(node2.y);
+
+    const fork1 = layout.edges.find((e) => e.from === devBase.sha && e.to === feat1.sha)!;
+    const fork2 = layout.edges.find((e) => e.from === devBase.sha && e.to === feat2.sha)!;
+    expect(fork1.kind).toBe('fork');
+    expect(fork2.kind).toBe('fork');
+
+    const startX = (path: string) => Number(/^M (-?\d+(?:\.\d+)?) /.exec(path)?.[1]);
+    const x1 = startX(fork1.path);
+    const x2 = startX(fork2.path);
+    expect(x1).not.toBe(x2);
+
+    const parentY = layout.nodes.get(devBase.sha)!.y;
+    const deeperX = Math.abs(node1.y - parentY) > Math.abs(node2.y - parentY) ? x1 : x2;
+    const shallowerX = Math.abs(node1.y - parentY) > Math.abs(node2.y - parentY) ? x2 : x1;
+    expect(shallowerX).toBeGreaterThan(deeperX);
+  });
+
+  it('keeps sequential feature PRs on the same rail without zig-zagging', () => {
+    const dev0 = base({ sha: '7000000000000000000000000000000000000001', date: 1_700_000_000_000 });
+    const f1 = base({
+      sha: '7000000000000000000000000000000000000002',
+      parents: [dev0.sha],
+      date: 1_700_001_000_000,
+    });
+    const dev1 = base({
+      sha: '7000000000000000000000000000000000000003',
+      parents: [dev0.sha, f1.sha],
+      date: 1_700_002_000_000,
+    });
+    const f2 = base({
+      sha: '7000000000000000000000000000000000000004',
+      parents: [dev1.sha],
+      date: 1_700_003_000_000,
+    });
+    const dev2 = base({
+      sha: '7000000000000000000000000000000000000005',
+      parents: [dev1.sha, f2.sha],
+      date: 1_700_004_000_000,
+    });
+    const f3 = base({
+      sha: '7000000000000000000000000000000000000006',
+      parents: [dev2.sha],
+      date: 1_700_005_000_000,
+    });
+    const dev3 = base({
+      sha: '7000000000000000000000000000000000000007',
+      parents: [dev2.sha, f3.sha],
+      date: 1_700_006_000_000,
+      refs: ['develop'],
+    });
+
+    const layout = buildGraphLayout([dev3, f3, dev2, f2, dev1, f1, dev0], { layoutMode: 'branch' });
+    const r1 = layout.nodes.get(f1.sha)!.railIndex;
+    const r2 = layout.nodes.get(f2.sha)!.railIndex;
+    const r3 = layout.nodes.get(f3.sha)!.railIndex;
+    expect(r1).toBe(r2);
+    expect(r2).toBe(r3);
+  });
+
+  it('nests shorter parallel branches closer to develop than longer ones', () => {
+    const dev0 = base({ sha: '8000000000000000000000000000000000000001', date: 1_700_000_000_000 });
+    const shortFeat = base({
+      sha: '8000000000000000000000000000000000000002',
+      parents: [dev0.sha],
+      date: 1_700_001_000_000,
+    });
+    const dev1 = base({
+      sha: '8000000000000000000000000000000000000003',
+      parents: [dev0.sha, shortFeat.sha],
+      date: 1_700_002_000_000,
+    });
+    const longFeat = base({
+      sha: '8000000000000000000000000000000000000004',
+      parents: [dev0.sha],
+      date: 1_700_003_000_000,
+    });
+    const dev2 = base({
+      sha: '8000000000000000000000000000000000000005',
+      parents: [dev1.sha, longFeat.sha],
+      date: 1_700_004_000_000,
+      refs: ['develop'],
+    });
+
+    const layout = buildGraphLayout([dev2, longFeat, dev1, shortFeat, dev0], { layoutMode: 'branch' });
+    expect(layout.nodes.get(shortFeat.sha)!.railIndex).toBeLessThan(layout.nodes.get(longFeat.sha)!.railIndex);
+  });
+
+  it('avoids develop green for feature branches and gives adjacent features distinct colors', () => {
+    const dev0 = base({ sha: '9000000000000000000000000000000000000001', date: 1_700_000_000_000 });
+    const f1 = base({
+      sha: '9000000000000000000000000000000000000002',
+      parents: [dev0.sha],
+      date: 1_700_001_000_000,
+    });
+    const dev1 = base({
+      sha: '9000000000000000000000000000000000000003',
+      parents: [dev0.sha, f1.sha],
+      date: 1_700_002_000_000,
+    });
+    const f2 = base({
+      sha: '9000000000000000000000000000000000000004',
+      parents: [dev1.sha],
+      date: 1_700_003_000_000,
+    });
+    const dev2 = base({
+      sha: '9000000000000000000000000000000000000005',
+      parents: [dev1.sha, f2.sha],
+      date: 1_700_004_000_000,
+    });
+    const f3 = base({
+      sha: '9000000000000000000000000000000000000006',
+      parents: [dev2.sha],
+      date: 1_700_005_000_000,
+    });
+    const dev3 = base({
+      sha: '9000000000000000000000000000000000000007',
+      parents: [dev2.sha, f3.sha],
+      date: 1_700_006_000_000,
+      refs: ['develop'],
+    });
+
+    const layout = buildGraphLayout([dev3, f3, dev2, f2, dev1, f1, dev0], { layoutMode: 'branch' });
+    const c1 = layout.nodes.get(f1.sha)!.railColor;
+    const c2 = layout.nodes.get(f2.sha)!.railColor;
+    const c3 = layout.nodes.get(f3.sha)!.railColor;
+
+    expect(c1).not.toBe(BRANCH_COLORS_DARK[2]);
+    expect(c2).not.toBe(BRANCH_COLORS_DARK[2]);
+    expect(c3).not.toBe(BRANCH_COLORS_DARK[2]);
+    expect(c1).not.toBe(c2);
+    expect(c2).not.toBe(c3);
   });
 });

@@ -2,7 +2,7 @@
   "name": "git-network-live",
   "displayName": "Git Network Live",
   "description": "Real-time, multi-author swimlane network graph, repository health analyzer, CLI, and read-only MCP server for any local Git repository.",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "license": "MIT",
   "publisher": "tuncaycelikkanat",
   "icon": "media/icon.png",
