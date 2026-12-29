@@ -34,37 +34,19 @@ export function relativeDate(timestamp: number): string {
   if (hours < 24) return future ? `in ${hours}h` : `${hours}h ago`;
   const days = Math.floor(hours / 24);
   if (days < 30) return future ? `in ${days}d` : `${days}d ago`;
-  const months = Math.floor(days / 30);
-  if (months < 12) return future ? `in ${months}mo` : `${months}mo ago`;
+  // Twelve 30-day months are only 360 days, so cap the count until a full year has passed.
+  const months = Math.min(11, Math.floor(days / 30));
+  if (days < 365) return future ? `in ${months}mo` : `${months}mo ago`;
   const years = Math.floor(days / 365);
   return future ? `in ${years}y` : `${years}y ago`;
 }
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 }
 
-export function clampViewportToBounds(
-  viewport: { x: number; y: number; k: number },
-  layoutSize: { width: number; height: number },
-  viewSize: { width: number; height: number },
-  pad = 48,
-): { x: number; y: number; k: number } {
-  const k = clamp(viewport.k, 0.2, 4);
-  const graphW = Math.max(1, layoutSize.width) * k;
-  const graphH = Math.max(1, layoutSize.height) * k;
-
-  const x =
-    graphW + pad * 2 <= viewSize.width
-      ? (viewSize.width - graphW) / 2
-      : clamp(viewport.x, viewSize.width - graphW - pad, pad);
-
-  const y =
-    graphH + pad * 2 <= viewSize.height
-      ? (viewSize.height - graphH) / 2
-      : clamp(viewport.y, viewSize.height - graphH - pad, pad);
-
-  return { x, y, k };
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

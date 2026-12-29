@@ -10,7 +10,7 @@ import {
 import { AuthorRegistry } from '../src/authorNormalizer';
 import { buildGraphLayout, type LayoutCommit } from '../src/graphLayout';
 
-const repoPath = process.argv[2] ?? '/home/tuncay/Projects/internship-mobilapp';
+const repoPath = process.argv[2] ?? process.cwd();
 
 async function main(): Promise<void> {
   const info = await getRepoInfo(repoPath);

@@ -1,54 +1,65 @@
 # Git Network Live
 
-A 100% local, real-time, multi-author horizontal Git network graph for **VS Code** and **Antigravity**, paired with a read-only **repository health analyzer**, **CLI**, and **MCP server** for AI agents.
+A Git graph for VS Code that shows which branches will conflict before you merge them.
 
-![Git Network Live — Tokyo Night with 10-Theme Picker](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-tokyo-night.png)
+![The network graph above the commit list, with a commit open on the right](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/graph.png)
 
-<details>
-<summary>More screenshots (Catppuccin Mocha + Findings Drawer, Solarized Light)</summary>
+It runs on your machine with your own Git. No account, no telemetry, and nothing to unlock.
 
-![Catppuccin Mocha with Findings Drawer](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-catppuccin-findings.png)
+## What you can do
 
-![Solarized Light Theme](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/screenshot-solarized-light.png)
+**See the history two ways.** The network draws branches from left to right along a time axis. The list below it shows every commit with its message, author and date. Selecting a commit in one selects it in the other, and you can show only one of them.
 
-</details>
+**Know about conflicts early.** Branches that would conflict with the one you have checked out get a warning sign, and the merge menu says how many files are affected. The check never touches your working tree. It needs Git 2.38 or later and covers the 60 most recently updated branches.
 
-## Highlights
+![The menu of a branch, with a note that merging it conflicts in one file](https://raw.githubusercontent.com/tuncaycelikkanat/git-network-live/main/media/branch-menu.png)
 
-- **100% Local & Private:** Zero external APIs, OAuth, GitHub tokens, CDNs, or telemetry.
-- **Horizontal Network Graph:** GitHub Insights–style left-to-right orthogonal commit flow with directional arrows, merge double rings, branch/author layout modes, vertical ref badges, and viewport culling.
-- **10 Built-in Color Themes:** Switch live from the toolbar (`Palette` icon) or via `gitNetworkLive.theme`:
-  - `auto` (follows VS Code theme variables dynamically)
-  - `github-dark`, `github-light`
-  - `tokyo-night`, `catppuccin-mocha`, `nord`, `dracula`, `gruvbox-dark`, `solarized-light`, `high-contrast`
-- **Smart Identity Normalization:** Automatically merges GitHub `noreply` emails, diacritics/Turkish characters (`ç/ş/ğ/ı/İ/ö/ü`), and username variants, with `.mailmap`, `authorAliases`, and `authorColors` overrides.
-- **Live Updates & Auto-Fetch:** Watches `.git/HEAD`, `.git/refs/**`, `.git/packed-refs`, and `.git/FETCH_HEAD` (400 ms debounce) with configurable background fetch + exponential offline backoff.
-- **Side-by-Side Diffs & Safe Write Ops:** Inspect any commit or `Ctrl+Click` compare two commits (`A..B`) with native `vscode.diff`; checkout, branch creation, merge, and cherry-pick require explicit confirmation dialogs. Destructive actions (`force push`, `reset --hard`, branch deletion) are intentionally excluded.
-- **Repository Health & Anomaly Detection (12 Rules):**
-  - Core: `clock-skew`, `empty-commit`, `noop-merge`, `identity-split`, `behind-stale`, `upstream-gone`, `merged-not-deleted`, `content-integrated`
-  - Deep opt-in (`--deep` / `deep: true`): `case-collision`, `secret-like-path`, `large-blob`, `conflict-forecast` (isolated temporary ODB — 100% read-only)
-  - Automatic workflow profile detection (`gitflow`, `trunk`, `unknown`)
-- **CLI & Read-Only MCP Server:** Structured, prompt-injection-sanitized JSON output for CI pipelines and AI agents.
+**Work from the graph.** Right-click a commit, branch, tag or stash to check out, merge, rebase, cherry-pick, revert, reset, push, tag, stash, or open a worktree. Your hooks run and your signing settings apply, as in a terminal.
 
-## Entry Points
+**Take it back.** Most local actions can be undone with one click. Undo refuses when the repository has changed in the meantime, so it does not overwrite newer work.
 
-- **Command Palette:** `Git Network Live: Open Network Graph`
-- **Status Bar:** `$(git-merge) Network`
-- **Source Control Title Bar:** Network graph icon
+**Clean up old branches.** Pick from merged, squash-merged and gone branches in one list. Branches that are not merged start unticked.
 
-## Keyboard Shortcuts (Webview)
+**Search everything.** Search by message, author, branch, tag or SHA across the whole history, not only the commits on screen.
 
-| Key                        | Action                                                |
-| -------------------------- | ----------------------------------------------------- |
-| `/`                        | Focus commit search                                   |
-| `0`                        | Jump to latest commit                                 |
-| `L`                        | Toggle Branch / Author layout                         |
-| `M`                        | Toggle minimap                                        |
-| `Esc`                      | Close active popover, drawer, or selection            |
-| `Ctrl+Click` / `Cmd+Click` | Select commits `A` and `B` for `A..B` diff comparison |
-| Scroll / Drag              | Zoom at cursor / Pan within graph bounds              |
+**Compare.** Mark two commits to see the files that differ, and open any of them in VS Code's diff editor.
 
-## CLI Usage
+**Check repository health.** Find stale branches, one person with several identities, files that look like secrets, large files and more. Slower checks run only when you ask for a deep scan.
+
+## Before something is lost
+
+Actions that rewrite or remove work ask first, and the dialog says what would go: how many commits exist only on that branch, how many files have uncommitted changes, and which commit to return to. A force push needs a second confirmation. It is offered only when you have fetched the commits it would remove, and it stops if someone has pushed since.
+
+## Open it
+
+Run **Git Network Live: Open Network Graph** from the Command Palette, or click **Network** in the status bar or the icon in the Source Control title bar.
+
+Press `?` in the graph for all keyboard shortcuts. The most useful ones:
+
+| Key          | Action                   |
+| ------------ | ------------------------ |
+| `↑` `↓`      | Move between commits     |
+| `Enter`      | Open details             |
+| `Space`      | Mark a commit to compare |
+| `/`          | Search                   |
+| `Shift+F10`  | Open the menu            |
+| `Ctrl+wheel` | Zoom the network         |
+
+## Settings
+
+- `gitNetworkLive.initialCommits` (default `250`)
+- `gitNetworkLive.loadMoreStep` (default `250`)
+- `gitNetworkLive.autoFetchIntervalSeconds` (default `0`, which is off; set seconds to fetch and prune while the graph is open)
+- `gitNetworkLive.showRemoteRefs` (default `true`)
+- `gitNetworkLive.dedupeTrackingRefs` (default `true`)
+- `gitNetworkLive.autoOpen` (default `false`)
+- `gitNetworkLive.theme` (default `"auto"`, 10 themes)
+- `gitNetworkLive.authorColors` (default `{}`)
+- `gitNetworkLive.authorAliases` (default `{}`)
+
+## Command line
+
+The same health checks run outside VS Code, for example in CI.
 
 ```bash
 # Repository health summary (JSON or human-readable)
@@ -67,43 +78,29 @@ git-network-live mcp --allow-root /path/to/workspaces
 
 Exit codes: `0` (OK), `1` (findings meet `--fail-on`), `2` (usage or execution error).
 
-## MCP Server (`git-network-live mcp` / `git-network-live-mcp`)
+## MCP server
 
-Exposes three read-only tools over JSON-RPC 2.0 stdio with `readOnlyHint: true`:
+`git-network-live mcp` lets an AI agent ask about a repository's health. It has three tools, `health`, `findings` and `explain`, and none of them can change anything.
 
-- `health` (`repo`, `limit`, `deep`)
-- `findings` (`repo`, `min_severity`, `rule`, `limit`, `scan_limit`, `cursor`, `deep`)
-- `explain` (`id`, `repo`, `limit`, `deep`)
+It only reads repositories inside the folders you pass with `--allow-root`, or the current folder when you pass none. A linked worktree also needs its main repository to be allowed. Control characters are removed from commit messages, branch names and paths. They are still text written by other people, so an agent should not follow instructions in them.
 
-Pass `--allow-root <dir>` (repeatable) to restrict accessible repository paths; defaults to the current working directory.
+## Privacy and security
 
-## Settings
-
-- `gitNetworkLive.initialCommits` (default `250`)
-- `gitNetworkLive.loadMoreStep` (default `250`)
-- `gitNetworkLive.autoFetchIntervalSeconds` (default `120`, `0` disables)
-- `gitNetworkLive.showRemoteRefs` (default `true`)
-- `gitNetworkLive.dedupeTrackingRefs` (default `true`)
-- `gitNetworkLive.autoOpen` (default `true`)
-- `gitNetworkLive.theme` (default `"auto"`, 10 themes)
-- `gitNetworkLive.authorColors` (default `{}`)
-- `gitNetworkLive.authorAliases` (default `{}`)
-
-## Security
-
-- Parametric `child_process.execFile('git', [...args])` only — zero shell interpolation.
-- Stripped `GIT_*` / `SSH_ASKPASS` environment, disabled hooks/GPG/ext-diff/textconv/replace-objects, and isolated temporary object directory for `merge-tree --write-tree`.
-- Strict nonce-based Webview Content Security Policy (`default-src 'none'`, `connect-src 'none'`).
-- Untrusted Git metadata (subjects, branch names, file paths) is stripped of ANSI/OSC/C1/Bidi/Tag control characters before reaching AI agents.
+- The extension contacts no service of its own. Fetch, pull and push talk to your remotes through Git. Background fetch is off by default.
+- Reading a repository does not run its hooks, merge drivers or diff programs. Git does run configured content filters, such as Git LFS, when the extension checks your working tree. The CLI and the MCP server never do that.
+- It needs a trusted workspace.
+- The graph page cannot load anything from the network.
 
 ## Development
 
 ```bash
 npm install
-npm run typecheck
-npm run lint
-npm run format:check
-npm run test:coverage
-npm run build
-npm run package
+npm test
+npm run test:e2e
 ```
+
+`test:e2e` downloads a copy of VS Code on the first run and clicks through the graph in it. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT License

@@ -1,26 +1,27 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
 import type { LayoutMode } from '../../src/graphLayout';
-import type { ThemePreference } from '../../src/types';
+import type { GitAction, RepoChoice, ThemePreference, WorkingState } from '../../src/types';
+import type { ViewMode } from '../contracts';
+import { busyReason } from '../menus';
 import { THEME_CHOICES } from '../theme';
+import { shortSha } from '../utils';
+import { AuthorFilter, BranchFilter, DateFilter } from './FilterMenus';
 import {
-  AlertIcon,
-  ArrowRightEndIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   CheckIcon,
-  CollapseIcon,
-  DownloadIcon,
-  ExpandIcon,
-  FilterIcon,
-  MapIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  ListIcon,
   MoreIcon,
-  PaletteIcon,
+  NetworkIcon,
+  PulseIcon,
   RefreshIcon,
-  SearchIcon,
-  SidebarIcon,
-  SlidersIcon,
-  TagIcon,
+  RepoIcon,
+  SplitIcon,
 } from './Icons';
-
-export type LabelMode = 'on' | 'hover' | 'off';
+import { Popover } from './Popover';
+import { SearchBox, type SearchBoxProps } from './SearchBox';
 
 export interface AuthorOption {
   key: string;
@@ -29,495 +30,343 @@ export interface AuthorOption {
   count: number;
 }
 
-export interface ToolbarProps {
-  search: string;
-  searchInputRef?: { current: HTMLInputElement | null };
-  onSearchChange: (value: string) => void;
-  authors: AuthorOption[];
-  authorFilter: Set<string>;
-  onToggleAuthor: (key: string) => void;
-  branches: string[];
-  branchFilter: Set<string>;
-  onToggleBranch: (branch: string) => void;
-  dateFrom: string;
-  dateTo: string;
-  onDateFrom: (value: string) => void;
-  onDateTo: (value: string) => void;
-  onResetFilters: () => void;
-  onFetch: () => void;
-  onExportSvg: () => void;
-  onExportPng: () => void;
-  onFocusLatest: () => void;
-  loadedCommits: number;
-  totalCommits: number;
-  live: boolean;
-  lastUpdate: number | null;
-  showFilters: boolean;
-  onToggleFilters: () => void;
-  onCloseFilters?: () => void;
-  layoutMode?: LayoutMode;
-  onLayoutModeChange?: (mode: LayoutMode) => void;
-  labelMode?: LabelMode;
-  onLabelModeChange?: (mode: LabelMode) => void;
-  showTags?: boolean;
-  onToggleTags?: () => void;
-  showAuthors?: boolean;
-  onToggleAuthors?: () => void;
-  showMinimap?: boolean;
-  onToggleMinimap?: () => void;
-  findingsCount?: number;
-  findingsWarnCount?: number;
-  showFindings?: boolean;
-  onToggleFindings?: () => void;
-  themePreference?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
-  fullscreen?: boolean;
-  onToggleFullscreen?: () => void;
+export interface RefOption {
+  name: string;
+  kind: 'local' | 'remote' | 'tag';
 }
 
-export function Toolbar({
-  search,
-  searchInputRef,
-  onSearchChange,
-  authors,
-  authorFilter,
-  onToggleAuthor,
-  branches,
-  branchFilter,
-  onToggleBranch,
-  dateFrom,
-  dateTo,
-  onDateFrom,
-  onDateTo,
-  onResetFilters,
-  onFetch,
-  onExportSvg,
-  onExportPng,
-  onFocusLatest,
-  loadedCommits,
-  totalCommits,
-  live,
-  lastUpdate,
-  showFilters,
-  onToggleFilters,
-  onCloseFilters,
-  layoutMode = 'branch',
-  onLayoutModeChange,
-  labelMode = 'on',
-  onLabelModeChange,
-  showTags = true,
-  onToggleTags,
-  showAuthors = true,
-  onToggleAuthors,
-  showMinimap = true,
-  onToggleMinimap,
-  findingsCount = 0,
-  findingsWarnCount = 0,
-  showFindings = false,
-  onToggleFindings,
-  themePreference = 'auto',
-  onThemeChange,
-  fullscreen = false,
-  onToggleFullscreen,
-}: ToolbarProps) {
-  const [openMenu, setOpenMenu] = useState<'theme' | 'view' | 'more' | null>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
+export interface ToolbarProps {
+  repos: RepoChoice[];
+  currentRepo: string | null;
+  onSelectRepo: (root: string) => void;
+  branch: string | null;
+  headSha: string | null;
+  working: WorkingState | null;
+  onShowHead: () => void;
+  onAction: (action: GitAction) => void;
+  onFetch: () => void;
 
-  const filterCount = authorFilter.size + branchFilter.size + (dateFrom || dateTo ? 1 : 0);
-  const visibleBranches = branches.slice(0, 400);
-  const statusTitle = lastUpdate
-    ? `${live ? 'Watching repository' : 'Paused'} · updated ${new Date(lastUpdate).toLocaleTimeString()}`
-    : live
-      ? 'Watching repository'
-      : 'Paused';
+  refs: RefOption[];
+  branchFilter: string[];
+  onBranchFilter: (branches: string[]) => void;
+  authors: AuthorOption[];
+  authorFilter: string[];
+  onAuthorFilter: (authors: string[]) => void;
+  onHighlightAuthor: (author: string | null) => void;
+  dateFrom: string;
+  dateTo: string;
+  onDates: (dates: { dateFrom: string; dateTo: string }) => void;
 
-  useEffect(() => {
-    if (!showFilters && !openMenu) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenMenu(null);
-        onCloseFilters?.();
-      }
-    };
-    const onMouseDown = (event: MouseEvent) => {
-      if (toolbarRef.current && !toolbarRef.current.contains(event.target as Node)) {
-        setOpenMenu(null);
-        if (showFilters) onCloseFilters?.();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('mousedown', onMouseDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('mousedown', onMouseDown, true);
-    };
-  }, [showFilters, openMenu, onCloseFilters]);
+  search: SearchBoxProps;
+  view: ViewMode;
+  onViewChange: (view: ViewMode) => void;
 
-  const toggleMenu = (menu: 'theme' | 'view' | 'more') => {
-    if (showFilters) onCloseFilters?.();
-    setOpenMenu((prev) => (prev === menu ? null : menu));
-  };
+  problemCount: number;
+  healthOpen: boolean;
+  onToggleHealth: () => void;
 
+  layoutMode: LayoutMode;
+  onLayoutModeChange: (mode: LayoutMode) => void;
+  theme: ThemePreference;
+  onThemeChange: (theme: ThemePreference) => void;
+  showTags: boolean;
+  onShowTagsChange: (show: boolean) => void;
+  showMinimap: boolean;
+  onShowMinimapChange: (show: boolean) => void;
+  onShowWorking: () => void;
+  /** Null while the network is not shown. */
+  onFitNetwork: (() => void) | null;
+  onExportSvg: () => void;
+  onExportPng: () => void;
+  fullscreen: boolean;
+  onToggleFullscreen: () => void;
+  onShowShortcuts: () => void;
+}
+
+const VIEWS: Array<{ mode: ViewMode; label: string; icon: ComponentChildren }> = [
+  { mode: 'list', label: 'List', icon: <ListIcon /> },
+  { mode: 'split', label: 'Split', icon: <SplitIcon /> },
+  { mode: 'network', label: 'Network', icon: <NetworkIcon /> },
+];
+
+function MenuButton({
+  children,
+  checked,
+  radio = false,
+  shortcut,
+  title,
+  onClick,
+}: {
+  children: ComponentChildren;
+  checked?: boolean;
+  radio?: boolean;
+  shortcut?: string;
+  title?: string;
+  onClick: () => void;
+}) {
+  const role = checked === undefined ? 'menuitem' : radio ? 'menuitemradio' : 'menuitemcheckbox';
   return (
-    <div ref={toolbarRef} className="toolbar">
-      {onToggleAuthors && (
-        <button
-          type="button"
-          className={`btn icon-only ${showAuthors ? 'active' : ''}`}
-          onClick={onToggleAuthors}
-          aria-pressed={showAuthors}
-          aria-label="Toggle authors sidebar"
-          title="Toggle authors sidebar"
-        >
-          <SidebarIcon />
-        </button>
-      )}
+    <button
+      type="button"
+      role={role}
+      aria-checked={checked}
+      tabIndex={-1}
+      className="popover-item"
+      title={title}
+      onClick={onClick}
+    >
+      <span className="popover-check">{checked && <CheckIcon />}</span>
+      <span className="popover-text">{children}</span>
+      {shortcut && <kbd>{shortcut}</kbd>}
+    </button>
+  );
+}
 
-      <span className="status-indicator" title={statusTitle} aria-label={statusTitle}>
-        <span className={`live-dot ${live ? 'on' : ''}`} />
-      </span>
+function RepoPicker({
+  repos,
+  currentRepo,
+  onSelectRepo,
+}: Pick<ToolbarProps, 'repos' | 'currentRepo' | 'onSelectRepo'>) {
+  if (repos.length < 2) return null;
+  const current = repos.find((repo) => repo.root === currentRepo);
+  return (
+    <Popover
+      label={`Repository: ${current?.name ?? 'choose'}`}
+      title={current?.root}
+      buttonClass="repo-button"
+      button={
+        <>
+          <RepoIcon />
+          <span className="btn-text">{current?.name ?? 'Choose repository'}</span>
+          <ChevronDownIcon size={10} />
+        </>
+      }
+    >
+      {(close) =>
+        repos.map((repo) => (
+          <MenuButton
+            key={repo.root}
+            radio
+            checked={repo.root === currentRepo}
+            title={repo.root}
+            onClick={() => {
+              close();
+              if (repo.root !== currentRepo) onSelectRepo(repo.root);
+            }}
+          >
+            {repo.name}
+          </MenuButton>
+        ))
+      }
+    </Popover>
+  );
+}
 
-      <div className="search-wrap">
-        <span className="search-icon">
-          <SearchIcon />
+function BranchStatus({
+  branch,
+  headSha,
+  working,
+  onShowHead,
+}: Pick<ToolbarProps, 'branch' | 'headSha' | 'working' | 'onShowHead'>) {
+  if (!branch && !headSha) return null;
+  const ahead = working?.ahead ?? 0;
+  const behind = working?.behind ?? 0;
+  const tracking = !working
+    ? ''
+    : working.upstream
+      ? ahead || behind
+        ? `${ahead} ahead of and ${behind} behind ${working.upstream}.`
+        : `Up to date with ${working.upstream}.`
+      : branch
+        ? 'Not published.'
+        : '';
+  return (
+    <button
+      type="button"
+      className="btn branch-status"
+      onClick={onShowHead}
+      title={`${branch ? `Current branch: ${branch}.` : 'No branch is checked out.'} ${tracking}\nClick to show HEAD.`}
+    >
+      <GitBranchIcon />
+      <span className="btn-text">{branch ?? `Detached at ${shortSha(headSha!)}`}</span>
+      {ahead > 0 && (
+        <span className="sync-count" aria-label={`${ahead} ahead`}>
+          <ArrowUpIcon size={11} />
+          {ahead}
         </span>
-        <input
-          ref={searchInputRef as unknown as undefined}
-          className="search-input"
-          type="search"
-          aria-label="Search commits"
-          value={search}
-          placeholder="Search commits… (/)"
-          onInput={(event) => onSearchChange((event.target as HTMLInputElement).value)}
-          spellcheck={false}
-        />
-      </div>
-
-      <div className="toolbar-spacer" />
-
-      {onLayoutModeChange && (
-        <div className="mode-toggle" role="group" aria-label="Graph layout mode">
-          <button
-            type="button"
-            className={layoutMode === 'branch' ? 'active' : ''}
-            aria-pressed={layoutMode === 'branch'}
-            onClick={() => onLayoutModeChange('branch')}
-            title="Branch layout"
-          >
-            Branch
-          </button>
-          <button
-            type="button"
-            className={layoutMode === 'author' ? 'active' : ''}
-            aria-pressed={layoutMode === 'author'}
-            onClick={() => onLayoutModeChange('author')}
-            title="Author layout"
-          >
-            Author
-          </button>
-        </div>
       )}
-
-      <div className="popover-anchor">
-        <button
-          type="button"
-          className={`btn outline ${filterCount > 0 || showFilters ? 'active' : ''}`}
-          aria-expanded={showFilters}
-          aria-label="Filters"
-          onClick={() => {
-            setOpenMenu(null);
-            onToggleFilters();
-          }}
-        >
-          <FilterIcon />
-          <span className="btn-label">Filters</span>
-          {filterCount > 0 && <span className="count-badge">{filterCount}</span>}
-        </button>
-
-        {showFilters && (
-          <div className="filter-panel" role="dialog" aria-label="Filters">
-            <div className="filter-head">
-              <span>Filters</span>
-              <button type="button" className="btn tiny outline" onClick={onResetFilters}>
-                Reset
-              </button>
-            </div>
-
-            <div className="filter-group">
-              <div className="section-label">Authors</div>
-              <div className="filter-list">
-                {authors.map((author) => (
-                  <label key={author.key} className="filter-row">
-                    <input
-                      type="checkbox"
-                      checked={authorFilter.has(author.key)}
-                      onChange={() => onToggleAuthor(author.key)}
-                    />
-                    <span className="mini-dot" style={{ background: author.color }} />
-                    <span className="filter-name">{author.name}</span>
-                    <span className="filter-count">{author.count}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="filter-group">
-              <div className="section-label">Refs</div>
-              <div className="filter-list">
-                {visibleBranches.map((branch) => (
-                  <label key={branch} className="filter-row">
-                    <input type="checkbox" checked={branchFilter.has(branch)} onChange={() => onToggleBranch(branch)} />
-                    <span className="filter-name">{branch}</span>
-                  </label>
-                ))}
-              </div>
-              {branches.length > visibleBranches.length && (
-                <div className="filter-note">+{branches.length - visibleBranches.length} more refs</div>
-              )}
-            </div>
-
-            <div className="filter-group">
-              <div className="section-label">Date range</div>
-              <div className="date-row">
-                <input
-                  type="date"
-                  aria-label="From date"
-                  value={dateFrom}
-                  onChange={(event) => onDateFrom((event.target as HTMLInputElement).value)}
-                />
-                <span className="muted">–</span>
-                <input
-                  type="date"
-                  aria-label="To date"
-                  value={dateTo}
-                  onChange={(event) => onDateTo((event.target as HTMLInputElement).value)}
-                />
-              </div>
-            </div>
-
-            <div className="filter-footer">
-              {loadedCommits} of {totalCommits} commits
-            </div>
-          </div>
-        )}
-      </div>
-
-      {onToggleFindings && (
-        <button
-          type="button"
-          className={`btn outline findings-btn ${showFindings ? 'active' : ''} ${findingsWarnCount > 0 ? 'has-warn' : ''}`}
-          aria-pressed={showFindings}
-          aria-label="Findings"
-          title="Show repository findings"
-          onClick={onToggleFindings}
-        >
-          <AlertIcon />
-          <span>{findingsCount}</span>
-        </button>
+      {behind > 0 && (
+        <span className="sync-count" aria-label={`${behind} behind`}>
+          <ArrowDownIcon size={11} />
+          {behind}
+        </span>
       )}
+    </button>
+  );
+}
 
-      <span className="toolbar-sep" aria-hidden="true" />
-
-      <button type="button" className="btn" onClick={onFetch} title="Fetch all remotes and prune">
+function SyncButtons({
+  branch,
+  working,
+  onAction,
+  onFetch,
+}: Pick<ToolbarProps, 'branch' | 'working' | 'onAction' | 'onFetch'>) {
+  const offline = working && working.remotes.length === 0 ? 'This repository has no remote' : undefined;
+  const detached = branch ? undefined : 'Check out a branch first';
+  const unpublished = Boolean(branch && working && !working.upstream);
+  const pullReason =
+    offline ?? detached ?? busyReason(working) ?? (unpublished ? `${branch} has no upstream branch` : undefined);
+  const pushReason = offline ?? detached;
+  return (
+    <div className="button-group" role="group" aria-label="Sync">
+      <button
+        type="button"
+        className="btn"
+        aria-label="Pull"
+        disabled={Boolean(pullReason)}
+        title={pullReason ?? `Pull into ${branch}`}
+        onClick={() => onAction({ kind: 'pull' })}
+      >
+        <ArrowDownIcon />
+        <span className="wide-label">Pull</span>
+      </button>
+      <button
+        type="button"
+        className="btn"
+        aria-label="Push"
+        disabled={Boolean(pushReason)}
+        title={pushReason ?? (unpublished ? `Publish ${branch}` : `Push ${branch}`)}
+        onClick={() => onAction({ kind: 'push' })}
+      >
+        <ArrowUpIcon />
+        <span className="wide-label">Push</span>
+      </button>
+      <button
+        type="button"
+        className="btn"
+        aria-label="Fetch"
+        disabled={Boolean(offline)}
+        title={offline ?? 'Fetch all remotes and remove deleted remote branches'}
+        onClick={onFetch}
+      >
         <RefreshIcon />
-        <span className="btn-label">Fetch</span>
+        <span className="wide-label">Fetch</span>
       </button>
+    </div>
+  );
+}
 
-      <button type="button" className="btn" onClick={onFocusLatest} title="Jump to latest commit (0)">
-        <ArrowRightEndIcon />
-        <span className="btn-label">Latest</span>
-      </button>
-
-      {onThemeChange && (
-        <div className="popover-anchor">
-          <button
-            type="button"
-            className={`btn icon-only ${openMenu === 'theme' ? 'active' : ''}`}
-            aria-expanded={openMenu === 'theme'}
-            aria-label="Color theme"
-            title="Switch color theme"
-            onClick={() => toggleMenu('theme')}
-          >
-            <PaletteIcon />
-          </button>
-
-          {openMenu === 'theme' && (
-            <div className="popover-menu theme-menu" role="menu" aria-label="Color themes">
-              <div className="popover-section-label">Theme</div>
-              {THEME_CHOICES.map((choice) => (
-                <button
-                  key={choice.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={themePreference === choice.id}
-                  className="popover-item"
-                  onClick={() => {
-                    onThemeChange(choice.id);
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span className="popover-item-left">
-                    <span className="theme-swatches" aria-hidden="true">
-                      {choice.swatches.map((hex, idx) => (
-                        <span key={idx} className="theme-swatch" style={{ background: hex }} />
-                      ))}
-                    </span>
-                    <span>{choice.label}</span>
-                  </span>
-                  {themePreference === choice.id && <CheckIcon />}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="popover-anchor">
-        <button
-          type="button"
-          className={`btn icon-only ${openMenu === 'view' ? 'active' : ''}`}
-          aria-expanded={openMenu === 'view'}
-          aria-label="View options"
-          title="View options"
-          onClick={() => toggleMenu('view')}
-        >
-          <SlidersIcon />
-        </button>
-
-        {openMenu === 'view' && (
-          <div className="popover-menu" role="menu" aria-label="View options">
-            {onLabelModeChange && (
-              <>
-                <div className="popover-section-label">Ref labels</div>
-                {(['on', 'hover', 'off'] as LabelMode[]).map((mode) => {
-                  const label = mode === 'on' ? 'Always show' : mode === 'hover' ? 'On hover' : 'Hidden';
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={labelMode === mode}
-                      className="popover-item"
-                      onClick={() => {
-                        onLabelModeChange(mode);
-                        setOpenMenu(null);
-                      }}
-                    >
-                      <span>{label}</span>
-                      {labelMode === mode && <CheckIcon />}
-                    </button>
-                  );
-                })}
-                <div className="popover-sep" />
-              </>
+function MoreMenu(props: ToolbarProps) {
+  const { working, layoutMode, showTags, showMinimap, fullscreen } = props;
+  return (
+    <Popover label="More" buttonClass="icon-only" panelClass="more-popover" button={<MoreIcon />}>
+      {(close) => {
+        const run = (action: () => void) => () => {
+          close();
+          action();
+        };
+        const stashes = working?.stashes.length ?? 0;
+        return (
+          <>
+            {working?.undoLabel && (
+              <MenuButton onClick={run(() => props.onAction({ kind: 'undo' }))}>{working.undoLabel}</MenuButton>
             )}
-
-            {onToggleTags && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={showTags}
-                className="popover-item"
-                onClick={() => {
-                  onToggleTags();
-                  setOpenMenu(null);
-                }}
+            {working && (
+              <MenuButton onClick={run(props.onShowWorking)}>
+                Working copy{stashes > 0 ? ` and stashes (${stashes})` : ''}
+              </MenuButton>
+            )}
+            {working && <div className="popover-sep" role="separator" />}
+            {props.onFitNetwork && <MenuButton onClick={run(props.onFitNetwork)}>Fit network to window</MenuButton>}
+            <MenuButton
+              checked={layoutMode === 'author'}
+              shortcut="L"
+              onClick={run(() => props.onLayoutModeChange(layoutMode === 'author' ? 'branch' : 'author'))}
+            >
+              Group network by author
+            </MenuButton>
+            <MenuButton checked={showTags} onClick={run(() => props.onShowTagsChange(!showTags))}>
+              Tags
+            </MenuButton>
+            <MenuButton checked={showMinimap} shortcut="M" onClick={run(() => props.onShowMinimapChange(!showMinimap))}>
+              Minimap
+            </MenuButton>
+            <MenuButton checked={fullscreen} onClick={run(props.onToggleFullscreen)}>
+              Full screen
+            </MenuButton>
+            <div className="popover-sep" role="separator" />
+            <MenuButton onClick={run(props.onExportSvg)}>Export network as SVG</MenuButton>
+            <MenuButton onClick={run(props.onExportPng)}>Export network as PNG</MenuButton>
+            <MenuButton shortcut="?" onClick={run(props.onShowShortcuts)}>
+              Keyboard shortcuts
+            </MenuButton>
+            <div className="popover-sep" role="separator" />
+            <div className="popover-label">Theme</div>
+            {THEME_CHOICES.map((choice) => (
+              <MenuButton
+                key={choice.id}
+                radio
+                checked={props.theme === choice.id}
+                onClick={run(() => props.onThemeChange(choice.id))}
               >
-                <span className="popover-item-left">
-                  <TagIcon />
-                  <span>Show tags</span>
-                </span>
-                {showTags && <CheckIcon />}
-              </button>
-            )}
+                {choice.label}
+              </MenuButton>
+            ))}
+          </>
+        );
+      }}
+    </Popover>
+  );
+}
 
-            {onToggleMinimap && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={showMinimap}
-                className="popover-item"
-                onClick={() => {
-                  onToggleMinimap();
-                  setOpenMenu(null);
-                }}
-              >
-                <span className="popover-item-left">
-                  <MapIcon />
-                  <span>Minimap</span>
-                </span>
-                <span className="popover-item-left">
-                  {showMinimap && <CheckIcon />}
-                  <span className="kbd">M</span>
-                </span>
-              </button>
-            )}
-
-            {onToggleFullscreen && (
-              <button
-                type="button"
-                role="menuitem"
-                className="popover-item"
-                onClick={() => {
-                  onToggleFullscreen();
-                  setOpenMenu(null);
-                }}
-              >
-                <span className="popover-item-left">
-                  {fullscreen ? <CollapseIcon /> : <ExpandIcon />}
-                  <span>{fullscreen ? 'Exit full screen' : 'Full screen'}</span>
-                </span>
-              </button>
-            )}
-          </div>
-        )}
+export function Toolbar(props: ToolbarProps) {
+  const { view, problemCount, healthOpen } = props;
+  return (
+    <div className="toolbar">
+      <div className="toolbar-repo">
+        <RepoPicker {...props} />
+        <BranchStatus {...props} />
       </div>
-
-      <div className="popover-anchor">
+      <div className="toolbar-find">
+        <BranchFilter refs={props.refs} selected={props.branchFilter} onChange={props.onBranchFilter} />
+        <AuthorFilter
+          authors={props.authors}
+          selected={props.authorFilter}
+          onChange={props.onAuthorFilter}
+          onHighlight={props.onHighlightAuthor}
+        />
+        <DateFilter from={props.dateFrom} to={props.dateTo} onChange={props.onDates} />
+        <SearchBox {...props.search} />
+        <div className="view-switch" role="group" aria-label="View">
+          {VIEWS.map(({ mode, label, icon }) => (
+            <button
+              key={mode}
+              type="button"
+              className={view === mode ? 'active' : ''}
+              aria-pressed={view === mode}
+              aria-label={label}
+              title={`${label} view`}
+              onClick={() => props.onViewChange(mode)}
+            >
+              {icon}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="toolbar-actions">
+        <SyncButtons {...props} />
         <button
           type="button"
-          className={`btn icon-only ${openMenu === 'more' ? 'active' : ''}`}
-          aria-expanded={openMenu === 'more'}
-          aria-label="More actions"
-          title="Export and more"
-          onClick={() => toggleMenu('more')}
+          className={`btn health-button ${healthOpen ? 'active' : ''}`}
+          aria-pressed={healthOpen}
+          title={problemCount > 0 ? `Repository health: ${problemCount} to look at` : 'Repository health'}
+          onClick={props.onToggleHealth}
         >
-          <MoreIcon />
+          <PulseIcon />
+          <span>Health</span>
+          {problemCount > 0 && <span className="count-badge warn">{problemCount}</span>}
         </button>
-
-        {openMenu === 'more' && (
-          <div className="popover-menu" role="menu" aria-label="Export actions">
-            <div className="popover-section-label">Export</div>
-            <button
-              type="button"
-              role="menuitem"
-              className="popover-item"
-              onClick={() => {
-                onExportSvg();
-                setOpenMenu(null);
-              }}
-            >
-              <span className="popover-item-left">
-                <DownloadIcon />
-                <span>Export SVG</span>
-              </span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="popover-item"
-              onClick={() => {
-                onExportPng();
-                setOpenMenu(null);
-              }}
-            >
-              <span className="popover-item-left">
-                <DownloadIcon />
-                <span>Export PNG</span>
-              </span>
-            </button>
-          </div>
-        )}
+        <MoreMenu {...props} />
       </div>
     </div>
   );

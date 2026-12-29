@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -138,5 +138,38 @@ describe('runDeepScan integration (real git repo)', () => {
     const conflicts = deepScan.findings.filter((f) => f.rule === 'conflict-forecast');
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0].untrusted.branch).toBe('conflict-branch');
+  });
+
+  it('runs no merge driver from the repository during the conflict forecast', async () => {
+    const repo = initRepo();
+    const marker = join(repo, 'marker').replace(/\\/g, '/');
+    writeFileSync(join(repo, '.gitattributes'), '* merge=x\n');
+    writeFileSync(join(repo, 'app.txt'), 'base\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'base');
+    git(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'app.txt'), 'side\n');
+    git(repo, 'commit', '-q', '-am', 'side');
+    git(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(repo, 'app.txt'), 'main\n');
+    git(repo, 'commit', '-q', '-am', 'main');
+    git(repo, 'config', 'merge.x.driver', `echo ran >> '${marker}'`);
+
+    const scan = await runDeepScan(await collectRepoSnapshot(repo), { includeConflictForecast: true });
+    expect(scan.findings.filter((f) => f.rule === 'conflict-forecast')).toHaveLength(1);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('reports blobs whose size is unknown instead of treating them as empty', async () => {
+    const repo = initRepo();
+    writeFileSync(join(repo, 'a.txt'), 'one\n');
+    writeFileSync(join(repo, 'b.txt'), 'two\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'base');
+    const blob = git(repo, 'rev-parse', 'HEAD:a.txt').trim();
+    rmSync(join(repo, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+
+    const scan = await runDeepScan(await collectRepoSnapshot(repo));
+    expect(scan.skipped).toContainEqual({ rule: 'large-blob', why: 'missing_objects_1' });
   });
 });

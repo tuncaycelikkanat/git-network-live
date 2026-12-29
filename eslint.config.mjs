@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default [
   {
-    ignores: ['out/**', 'webview/dist/**', 'node_modules/**', 'coverage/**', '*.vsix'],
+    ignores: ['out/**', 'webview/dist/**', 'node_modules/**', 'coverage/**', '.vscode-test/**', '*.vsix'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -69,5 +69,19 @@ export default [
         console: 'readonly',
       },
     },
+  },
+  {
+    files: ['test/e2e/**'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+        require: 'readonly',
+        exports: 'readonly',
+        setTimeout: 'readonly',
+      },
+    },
+    // VS Code loads the suite as a CommonJS module.
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
 ];

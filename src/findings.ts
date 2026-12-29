@@ -33,13 +33,6 @@ export const VALID_RULE_IDS: readonly RuleId[] = [
   'conflict-forecast',
 ] as const;
 
-export const DEEP_RULE_IDS: readonly RuleId[] = [
-  'case-collision',
-  'secret-like-path',
-  'large-blob',
-  'conflict-forecast',
-] as const;
-
 export interface RepoProfile {
   name: 'gitflow' | 'trunk' | 'unknown';
   confidence: Confidence;
@@ -139,6 +132,7 @@ const CONFIDENCE_RANK: Record<Confidence, number> = { heuristic: 0, likely: 1, c
 const DEFAULT_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 const DEFAULT_STALE_DAYS = 30;
 const DEFAULT_BEHIND_THRESHOLD = 20;
+const MAX_GROUPED_BRANCHES = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FORMAT_AND_TAG_RE = /[\p{Cf}\u0080-\u009F\u{E0000}-\u{E007F}]/gu;
 
@@ -258,7 +252,7 @@ function checkClockSkew(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>, t
           rule: 'clock-skew',
           sev: 'warn',
           conf: 'certain',
-          summary: 'Commit timestamp is earlier than its parent',
+          summary: `Commit timestamp is ${deltaMin}m earlier than its parent`,
           evidence: [
             { fact: 'child_older_than_parent', sha: commit.sha.slice(0, 8), value: `${deltaMin}m` },
             { fact: 'parent_sha', sha: parent.sha.slice(0, 8) },
@@ -292,7 +286,7 @@ function checkEmptyCommits(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>
         rule: 'empty-commit',
         sev: 'info',
         conf: 'certain',
-        summary: 'Commit introduces no tree changes relative to its parent',
+        summary: 'Empty commit (no file changes relative to parent)',
         evidence: [{ fact: 'tree_equals_parent', sha: commit.sha.slice(0, 8) }],
         untrusted: {
           commit: commit.sha.slice(0, 8),
@@ -452,15 +446,24 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
     const names = Array.from(new Set(indices.map((idx) => sanitizeUntrusted(pairs[idx].name))))
       .sort()
       .slice(0, 8);
+    const identities = Array.from(
+      new Set(
+        indices.map((idx) =>
+          sanitizeUntrusted(pairs[idx].email ? `${pairs[idx].name} <${pairs[idx].email}>` : pairs[idx].name, 100),
+        ),
+      ),
+    )
+      .sort()
+      .slice(0, 8);
 
     findings.push({
       id: stableFindingId('identity-split', idKeys),
       rule: 'identity-split',
       sev: 'warn',
       conf: 'likely',
-      summary: `${indices.length} git identities look like one author`,
+      summary: `${indices.length} git identities look like one author (${totalCommits} commits)`,
       evidence,
-      untrusted: { names },
+      untrusted: { names, identities },
       benign: ['two different people with the same name'],
       fix: {
         risk: 'local_write',
@@ -477,6 +480,7 @@ function checkRefHealth(
   staleDays: number,
   behindThreshold: number,
   disabled: Set<RuleId>,
+  integratedBranches: Set<string>,
 ): Finding[] {
   const findings: Finding[] = [];
   const staleMs = staleDays * DAY_MS;
@@ -505,6 +509,8 @@ function checkRefHealth(
     }
 
     if (!checkStale || isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
+    // Skip redundant behind-stale noise on branches already merged/integrated into default.
+    if (ref.ahead === 0 || integratedBranches.has(ref.name)) continue;
 
     const hasValidDate = Number.isFinite(ref.committerDate) && ref.committerDate > 0;
     const ageDays = hasValidDate ? Math.floor((snapshot.nowMs - ref.committerDate) / DAY_MS) : 0;
@@ -516,6 +522,7 @@ function checkRefHealth(
       if (isBehind) evidence.push({ fact: 'behind_default', count: ref.behind });
       if (ref.ahead !== undefined && ref.ahead > 0) evidence.push({ fact: 'ahead_default', count: ref.ahead });
       if (isStale) evidence.push({ fact: 'age_days', count: ageDays });
+      const defaultLabel = snapshot.defaultBranch ? sanitizeUntrusted(snapshot.defaultBranch, 40) : 'default';
 
       findings.push({
         id: stableFindingId('behind-stale', [ref.name, ref.sha]),
@@ -524,10 +531,10 @@ function checkRefHealth(
         conf: 'certain',
         summary:
           isBehind && isStale
-            ? 'Branch is both behind the default branch and inactive'
+            ? `Branch is ${ref.behind} commits behind and inactive for ${ageDays}d`
             : isBehind
-              ? 'Branch is significantly behind the default branch'
-              : 'Branch has no recent commits',
+              ? `Branch is ${ref.behind} commits behind ${defaultLabel}`
+              : `Branch has had no commits for ${ageDays} days`,
         evidence,
         untrusted: { branch: sanitizeUntrusted(ref.name) },
         benign: ['long-lived experiment or archived topic branch'],
@@ -545,13 +552,14 @@ function checkRefHealth(
 function checkBranchIntegration(
   snapshot: RepoSnapshot,
   bySha: Map<string, RawCommit>,
-): { findings: Finding[]; skipped: SkippedRule[] } {
-  if (!snapshot.defaultBranch) return { findings: [], skipped: [] };
+): { findings: Finding[]; skipped: SkippedRule[]; reasons: Map<string, 'merged' | 'integrated'> } {
+  const reasons = new Map<string, 'merged' | 'integrated'>();
+  if (!snapshot.defaultBranch) return { findings: [], skipped: [], reasons };
   const defaultRef =
     snapshot.refs.find((r) => r.kind === 'local' && r.name === snapshot.defaultBranch) ??
     snapshot.refs.find((r) => r.kind === 'remote' && r.name === `origin/${snapshot.defaultBranch}`);
   const defaultSha = snapshot.defaultSha ?? defaultRef?.sha ?? null;
-  if (!defaultSha) return { findings: [], skipped: [] };
+  if (!defaultSha) return { findings: [], skipped: [], reasons };
   if (!bySha.has(defaultSha)) {
     return {
       findings: [],
@@ -559,6 +567,7 @@ function checkBranchIntegration(
         { rule: 'merged-not-deleted', why: 'default_outside_window' },
         { rule: 'content-integrated', why: 'default_outside_window' },
       ],
+      reasons,
     };
   }
 
@@ -587,6 +596,7 @@ function checkBranchIntegration(
     if (ref.name === snapshot.branch && ref.sha === defaultSha) continue;
 
     if (reachable.has(ref.sha) || ref.ahead === 0) {
+      reasons.set(ref.name, 'merged');
       findings.push({
         id: stableFindingId('merged-not-deleted', [ref.name, ref.sha]),
         rule: 'merged-not-deleted',
@@ -620,6 +630,7 @@ function checkBranchIntegration(
         cursor = cursor.parents[0] ? bySha.get(cursor.parents[0]) : undefined;
       }
       if (mergeBaseTree && tipCommit.tree === mergeBaseTree) continue;
+      reasons.set(ref.name, 'integrated');
 
       findings.push({
         id: stableFindingId('content-integrated', [ref.name, ref.sha]),
@@ -638,7 +649,65 @@ function checkBranchIntegration(
       });
     }
   }
-  return { findings, skipped: [] };
+  const target = sanitizeUntrusted(snapshot.defaultBranch, 40);
+  return {
+    findings: [
+      ...groupBranchFindings(
+        findings.filter((f) => f.rule === 'merged-not-deleted'),
+        (n) => `${n} local branches are already merged into ${target}`,
+        'review the list from `git branch --merged` before deleting any',
+      ),
+      ...groupBranchFindings(
+        findings.filter((f) => f.rule === 'content-integrated'),
+        (n) => `${n} local branches match content already on ${target}`,
+        'confirm each squash merge completed before removing the branches',
+      ),
+    ],
+    skipped: [],
+    reasons,
+  };
+}
+
+export interface CleanupCandidate {
+  name: string;
+  sha: string;
+  reason: 'merged' | 'integrated' | 'gone';
+}
+
+/** Local branches that are probably finished. Never the current, default or a protected branch. */
+export function findCleanupCandidates(snapshot: RepoSnapshot): CleanupCandidate[] {
+  const bySha = new Map(snapshot.commits.map((commit) => [commit.sha, commit]));
+  const { reasons } = snapshot.shallow
+    ? { reasons: new Map<string, 'merged' | 'integrated'>() }
+    : checkBranchIntegration(snapshot, bySha);
+  const candidates: CleanupCandidate[] = [];
+  for (const ref of snapshot.refs) {
+    if (ref.kind !== 'local' || ref.name === snapshot.branch) continue;
+    if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
+    const reason = reasons.get(ref.name) ?? (ref.track === '[gone]' ? 'gone' : null);
+    if (reason) candidates.push({ name: ref.name, sha: ref.sha, reason });
+  }
+  const order = { merged: 0, integrated: 1, gone: 2 };
+  return candidates.sort((a, b) => order[a.reason] - order[b.reason] || a.name.localeCompare(b.name));
+}
+
+/** One housekeeping entry instead of a card per branch; the ID is constant so muting it lasts as the list changes. */
+function groupBranchFindings(items: Finding[], summary: (count: number) => string, hint: string): Finding[] {
+  if (items.length < 2) return items;
+  const names = items.map((f) => String(f.untrusted.branch)).sort();
+  const shown = names.slice(0, MAX_GROUPED_BRANCHES);
+  const evidence: FindingEvidence[] = [{ fact: 'branch_count', count: names.length }];
+  if (names.length > shown.length) evidence.push({ fact: 'branches_not_listed', count: names.length - shown.length });
+  return [
+    {
+      ...items[0],
+      id: stableFindingId(items[0].rule, ['grouped']),
+      summary: summary(names.length),
+      evidence,
+      untrusted: { branches: shown },
+      fix: { ...items[0].fix, hint },
+    },
+  ];
 }
 
 export function detectProfile(snapshot: RepoSnapshot): RepoProfile {
@@ -717,6 +786,25 @@ export function analyzeSnapshot(
     findings.push(...checkIdentitySplits(snapshot));
   }
 
+  let integratedBranches = new Set<string>();
+  if (snapshot.shallow) {
+    if (!disabled.has('merged-not-deleted')) skipped.push({ rule: 'merged-not-deleted', why: 'shallow_clone' });
+    if (!disabled.has('content-integrated')) skipped.push({ rule: 'content-integrated', why: 'shallow_clone' });
+  } else if (
+    !disabled.has('merged-not-deleted') ||
+    !disabled.has('content-integrated') ||
+    !disabled.has('behind-stale')
+  ) {
+    const integration = checkBranchIntegration(snapshot, bySha);
+    integratedBranches = new Set(integration.reasons.keys());
+    for (const f of integration.findings) {
+      if (!disabled.has(f.rule)) findings.push(f);
+    }
+    for (const s of integration.skipped) {
+      if (!disabled.has(s.rule as RuleId)) skipped.push(s);
+    }
+  }
+
   if (snapshot.aheadBehindSupported === false && !disabled.has('behind-stale')) {
     skipped.push({ rule: 'behind-stale:ahead-behind', why: 'git_version_lt_2_41' });
   }
@@ -727,21 +815,9 @@ export function analyzeSnapshot(
         options.staleDays ?? DEFAULT_STALE_DAYS,
         options.behindThreshold ?? DEFAULT_BEHIND_THRESHOLD,
         disabled,
+        integratedBranches,
       ),
     );
-  }
-
-  if (snapshot.shallow) {
-    if (!disabled.has('merged-not-deleted')) skipped.push({ rule: 'merged-not-deleted', why: 'shallow_clone' });
-    if (!disabled.has('content-integrated')) skipped.push({ rule: 'content-integrated', why: 'shallow_clone' });
-  } else if (!disabled.has('merged-not-deleted') || !disabled.has('content-integrated')) {
-    const integration = checkBranchIntegration(snapshot, bySha);
-    for (const f of integration.findings) {
-      if (!disabled.has(f.rule)) findings.push(f);
-    }
-    for (const s of integration.skipped) {
-      if (!disabled.has(s.rule as RuleId)) skipped.push(s);
-    }
   }
 
   return { findings: sortFindings(findings), skipped };

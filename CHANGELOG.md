@@ -2,6 +2,43 @@
 
 All notable changes to **Git Network Live** are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **More Git actions**, all from the graph: push, pull, rebase, reset, revert, tags, stashes, worktrees, and renaming or deleting branches. Merge offers fast-forward, no-ff and squash. Dialogs name the target and say which commits or changes would be lost.
+- **Undo** for the last action. It refuses when the repository has changed since.
+- **Conflict forecast:** see which branches would conflict with the one you have checked out, and in which files, without touching the working tree. Needs Git 2.38 or later.
+- **Clean up branches:** pick from merged, squash-merged and gone branches in one list and delete them together.
+- Continue, skip or abort a merge, rebase, cherry-pick or revert that stopped on conflicts.
+- Working tree status, stashes and worktrees.
+- A repository picker for workspaces with several repositories.
+- Links to commits, issues and new pull requests on GitHub, GitLab, Bitbucket and Codeberg. Nothing is sent until you open one.
+- Search covers the whole history, not only the loaded commits.
+- Deep Scan button in the Findings panel.
+
+### Changed
+
+- The graph no longer opens on startup and no longer fetches in the background by default. Turn these on with `gitNetworkLive.autoOpen` and `gitNetworkLive.autoFetchIntervalSeconds`.
+- Several merged branches now show as one finding instead of one per branch.
+- The extension uses the Git executable from your `git.path` user setting.
+- MCP: `--allow-root` now also covers a repository's Git directory and object stores. For a linked worktree, allow the main repository too.
+- CLI and MCP ignore `mailmap.file` and `mailmap.blob`. A `.mailmap` in the repository still applies.
+
+### Fixed
+
+- Checkout, branch creation, merge and cherry-pick now run your Git hooks and sign commits when you have signing turned on. Both were silently skipped before.
+- Live updates work in linked worktrees and submodules.
+- Deep Scan results stay in the list after a refresh, until a branch or tag changes.
+- Repositories with very large commit messages load.
+- Deep Scan reports files it could not measure in partial clones.
+
+### Security
+
+- Conflict checks no longer run merge or filter programs that a repository configures. This affected Deep Scan in the extension, the CLI and the MCP server.
+- An MCP client can no longer read a repository outside `--allow-root` through links or alternate object stores.
+- Control characters are removed from Git error messages.
+
 ## [1.6.3] — 2026-12-28
 
 ### Fixed

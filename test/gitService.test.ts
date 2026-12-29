@@ -1,27 +1,25 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
+import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   LRUCache,
-  checkout,
   countCommits,
-  createBranch,
-  cherryPick,
-  fetchAll,
   getCommitFiles,
   getCompareFiles,
   getRefInfos,
-  getRefMap,
   getRepoInfo,
   loadCommits,
-  merge,
+  getGitDirs,
   parseGitLog,
+  searchCommits,
   selectRefs,
   shortRef,
   showFileContent,
 } from '../src/gitService';
+import { checkout, createBranch, cherryPick, fetchAll, merge } from '../src/gitOps';
 import type { RefInfo } from '../src/gitService';
 
 const repos: string[] = [];
@@ -205,16 +203,6 @@ describe('shortRef / selectRefs / ref maps', () => {
       ]),
     );
     expect(baseRefs.some((ref) => ref.name === 'origin/HEAD')).toBe(false);
-
-    const deduped = await getRefMap(repo, { showRemoteRefs: true, dedupeTrackingRefs: true });
-    expect(deduped.get(base)).toEqual(expect.arrayContaining(['main', 'feature', 'v1.0.0', 'v2.0.0']));
-    expect(deduped.get(base)).not.toContain('origin/main');
-
-    const all = await getRefMap(repo, { showRemoteRefs: true, dedupeTrackingRefs: false });
-    expect(all.get(base)).toEqual(expect.arrayContaining(['origin/main']));
-
-    const localsOnly = await getRefMap(repo, { showRemoteRefs: false, dedupeTrackingRefs: false });
-    expect(localsOnly.get(base)).toEqual(expect.arrayContaining(['main', 'feature', 'v1.0.0', 'v2.0.0']));
   });
 });
 
@@ -410,9 +398,9 @@ describe('write operations', () => {
     const featureHead = commit(repo, 'feature');
 
     git(repo, 'checkout', '-q', 'main');
-    expect(await checkout(repo, 'feature')).toBeTypeOf('string');
+    expect(await checkout(repo, 'feature')).toMatchObject({ output: expect.any(String) });
     expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(featureHead);
-    expect(await checkout(repo, 'main')).toBeTypeOf('string');
+    expect(await checkout(repo, 'main')).toMatchObject({ output: expect.any(String) });
     expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
 
     await expect(checkout(repo, '--help')).rejects.toThrow('Invalid revision.');
@@ -461,6 +449,212 @@ describe('write operations', () => {
 
     await expect(merge(repo, '--no-ff')).rejects.toThrow('Invalid revision.');
     await expect(cherryPick(repo, 'bad')).rejects.toThrow('Invalid commit identifier.');
+  });
+
+  it('runs user hooks for merge, cherry-pick and checkout', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', 'base\n');
+    const base = commit(repo, 'base');
+    git(repo, 'checkout', '-q', '-b', 'feature');
+    write(repo, 'feature.txt', 'feature\n');
+    const featureHead = commit(repo, 'feature change');
+    git(repo, 'checkout', '-q', 'main');
+    write(repo, 'main.txt', 'main\n');
+    commit(repo, 'main change');
+    git(repo, 'branch', 'other', base);
+
+    for (const hook of ['post-merge', 'post-commit', 'post-checkout']) {
+      write(repo, `.git/hooks/${hook}`, `#!/bin/sh\necho ${hook} >> .git/hook-log\n`);
+      chmodSync(join(repo, '.git/hooks', hook), 0o755);
+    }
+    const hookLog = () => readFileSync(join(repo, '.git/hook-log'), 'utf8');
+
+    await merge(repo, 'feature');
+    expect(hookLog()).toContain('post-merge');
+    await checkout(repo, 'other');
+    expect(hookLog()).toContain('post-checkout');
+    await cherryPick(repo, featureHead);
+    expect(hookLog()).toContain('post-commit');
+
+    write(repo, 'diverge.txt', 'x\n');
+    commit(repo, 'diverge so the merge is not a fast-forward');
+    write(repo, '.git/hooks/pre-merge-commit', '#!/bin/sh\necho blocked by policy >&2\nexit 1\n');
+    chmodSync(join(repo, '.git/hooks/pre-merge-commit'), 0o755);
+    await expect(merge(repo, 'main')).rejects.toThrow('blocked by policy');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'signs merge and cherry-pick commits when signing is configured',
+    async () => {
+      const repo = initRepo();
+      write(repo, 'a.txt', 'base\n');
+      const base = commit(repo, 'base');
+      git(repo, 'checkout', '-q', '-b', 'feature');
+      write(repo, 'feature.txt', 'feature\n');
+      const featureHead = commit(repo, 'feature change');
+      git(repo, 'checkout', '-q', 'main');
+      write(repo, 'main.txt', 'main\n');
+      commit(repo, 'main change');
+      git(repo, 'branch', 'other', base);
+
+      const signer = join(repo, '.git', 'fake-gpg');
+      writeFileSync(
+        signer,
+        '#!/bin/sh\ncat > /dev/null\necho "[GNUPG:] SIG_CREATED D" >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n"\n',
+      );
+      chmodSync(signer, 0o755);
+      git(repo, 'config', 'gpg.program', signer);
+      git(repo, 'config', 'commit.gpgsign', 'true');
+
+      await merge(repo, 'feature');
+      expect(git(repo, 'cat-file', 'commit', 'HEAD')).toContain('gpgsig');
+      await checkout(repo, 'other');
+      await cherryPick(repo, featureHead);
+      expect(git(repo, 'cat-file', 'commit', 'HEAD')).toContain('gpgsig');
+    },
+  );
+
+  it('resolves git directories for normal repos and linked worktrees', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', 'base\n');
+    commit(repo, 'base');
+    const main = await getGitDirs(repo);
+    expect(main.gitDir).toBe(main.commonDir);
+
+    const parent = mkdtempSync(join(tmpdir(), 'gnl-wt-'));
+    repos.push(parent);
+    const worktree = join(parent, 'linked');
+    git(repo, 'worktree', 'add', '-q', '-b', 'linked', worktree);
+    const linked = await getGitDirs(worktree);
+    expect(existsSync(join(linked.gitDir, 'HEAD'))).toBe(true);
+    expect(linked.gitDir).not.toBe(linked.commonDir);
+    expect(realpathSync(linked.commonDir)).toBe(realpathSync(main.commonDir));
+  });
+
+  it('searches message, author, ref and SHA across history, ignoring dangling commits', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', '1\n');
+    const first = commit(repo, 'Çözüm: login akışı');
+    git(repo, 'branch', 'release-one');
+    write(repo, 'a.txt', '2\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'second (a+b)', '--author', 'Ada Lovelace <ada@example.com>');
+    const second = git(repo, 'rev-parse', 'HEAD').trim();
+    write(repo, 'a.txt', '3\n');
+    const dangling = commit(repo, 'dropped');
+    git(repo, 'reset', '-q', '--hard', second);
+
+    const shas = async (query: string, limit = 10) =>
+      (await searchCommits(repo, query, limit)).commits.map((item) => item.sha);
+    expect(await shas('LOGIN')).toEqual([first]);
+    expect(await shas('çözüm')).toEqual([first]);
+    expect(await shas('(a+b)')).toEqual([second]);
+    expect(await shas('lovelace')).toEqual([second]);
+    expect(await shas('release-one')).toEqual([first]);
+    expect(await shas(first.slice(0, 8))).toEqual([first]);
+    expect(await shas(dangling.slice(0, 12))).toEqual([]);
+    expect(await shas('--all')).toEqual([]);
+    expect(await shas('   ')).toEqual([]);
+
+    const capped = await searchCommits(repo, 'example.com', 1);
+    expect(capped.commits).toHaveLength(1);
+    expect(capped.truncated).toBe(true);
+
+    const abort = new AbortController();
+    abort.abort();
+    await expect(searchCommits(repo, 'login', 10, abort.signal)).rejects.toThrow();
+  });
+
+  it('never drops ref-name and SHA hits when results are capped', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', '0\n');
+    const oldest = commit(repo, 'plain start');
+    git(repo, 'tag', 'cafe-release');
+    for (let i = 1; i <= 4; i += 1) {
+      write(repo, 'a.txt', `${i}\n`);
+      commit(repo, `cafe ${oldest.slice(0, 10)} ${i}`);
+    }
+    for (const query of ['cafe', oldest.slice(0, 10)]) {
+      const result = await searchCommits(repo, query, 2);
+      expect(result.commits.map((item) => item.sha)).toContain(oldest);
+      expect(result.commits).toHaveLength(2);
+      expect(result.truncated).toBe(true);
+    }
+    git(repo, 'tag', 'cafe-two', 'HEAD~1');
+    git(repo, 'tag', 'cafe-three', 'HEAD~2');
+    expect((await searchCommits(repo, 'cafe-', 1)).commits).toHaveLength(3);
+  });
+
+  it('limits a search to the history of the given refs', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', '1\n');
+    const base = commit(repo, 'topic base');
+    git(repo, 'checkout', '-qb', 'topic/side');
+    write(repo, 'b.txt', '1\n');
+    const side = commit(repo, 'topic side');
+    git(repo, 'checkout', '-q', 'main');
+    write(repo, 'c.txt', '1\n');
+    const main = commit(repo, 'topic main');
+    const blob = git(repo, 'rev-parse', 'HEAD:c.txt').trim();
+    git(repo, 'tag', 'topic-blob', blob);
+
+    const search = async (query: string, names?: string[]) =>
+      (await searchCommits(repo, query, 10, undefined, names)).commits.map((item) => item.sha).sort();
+    expect(await search('topic')).toEqual([base, side, main].sort());
+    expect(await search('topic', ['main'])).toEqual([base, main].sort());
+    expect(await search('topic', ['refs/heads/topic/side'])).toEqual([base, side].sort());
+    expect(await search('topic', ['main', 'topic/side', 'deleted'])).toEqual([base, side, main].sort());
+    // Direct hits obey the same limit.
+    expect(await search('side', ['main'])).toEqual([]);
+    expect(await search(side.slice(0, 12), ['main'])).toEqual([]);
+    expect(await search(side.slice(0, 12), ['topic/side'])).toEqual([side]);
+    expect(await search('topic', [])).toEqual([]);
+    expect(await search('topic', ['deleted'])).toEqual([]);
+    for (const bad of ['--all', '^main', 'a..b', 'a b', 'main\nHEAD', '']) {
+      await expect(search('topic', [bad])).rejects.toThrow('Invalid revision.');
+    }
+  });
+
+  it('loads history that contains commits larger than the output cap', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', '1\n');
+    const first = commit(repo, 'first\n\nline one\n\n  line two\nline three');
+    const big = (text: string) =>
+      execFileSync('git', ['commit', '-q', '--allow-empty', '--cleanup=verbatim', '-F', '-'], {
+        cwd: repo,
+        input: text,
+      });
+    big(`huge body\n\n${'x'.repeat(66 * 1024 * 1024)}`);
+    big('y'.repeat(66 * 1024 * 1024));
+    write(repo, 'a.txt', '2\n');
+    commit(repo, 'last\n\nkept');
+
+    const loaded = await loadCommits(repo, 10);
+    expect(loaded.map((item) => item.subject.slice(0, 9))).toEqual(['last', 'yyyyyyyyy', 'huge body', 'first']);
+    expect(loaded[0].message).toBe('last\n\nkept');
+    expect(loaded[1].subject.length).toBeLessThanOrEqual(200);
+    expect(loaded[2].subject).toBe('huge body');
+    expect(loaded[2].message).toContain('66.0 MB');
+    expect(loaded[2]).toMatchObject({ authorName: 'Test User', authorEmail: 'test@example.com', parents: [first] });
+    expect(loaded[3].message).toBe('first\n\nline one\n\n  line two\nline three');
+    expect((await searchCommits(repo, 'huge body', 10)).commits).toHaveLength(1);
+  }, 60_000);
+
+  it('downloads missing file contents of a partial clone on demand', async () => {
+    const origin = initRepo();
+    write(origin, 'a.txt', 'one\n');
+    const first = commit(origin, 'first');
+    write(origin, 'a.txt', 'two\nthree\n');
+    const second = commit(origin, 'second');
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const clone = `${origin}-partial`;
+    repos.push(clone);
+    git(origin, 'clone', '-q', '--no-checkout', '--filter=blob:none', pathToFileURL(origin).href, clone);
+    expect(git(clone, 'rev-list', '--objects', '--missing=print', 'HEAD')).toContain('?');
+
+    expect(await showFileContent(clone, first, 'a.txt')).toBe('one\n');
+    expect(await getCommitFiles(clone, second)).toMatchObject([{ path: 'a.txt', additions: 2, deletions: 1 }]);
   });
 
   it('fetches all remotes and rejects an invalid remote', async () => {
@@ -624,4 +818,12 @@ describe('LRUCache', () => {
     expect(cache.get('a')).toBeUndefined();
     expect(cache.get('missing')).toBeUndefined();
   });
+});
+
+it('names the branch correctly when a tag has the same name', async () => {
+  const repo = initRepo();
+  write(repo, 'a.txt', '1\n');
+  commit(repo, 'base');
+  git(repo, 'tag', 'main');
+  expect((await getRepoInfo(repo)).branch).toBe('main');
 });

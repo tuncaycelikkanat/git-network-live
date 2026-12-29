@@ -1,8 +1,8 @@
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   const posted: Array<Record<string, any>> = [];
@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => {
   const showWarningMessage = vi.fn();
   const showErrorMessage = vi.fn();
   const showSaveDialog = vi.fn();
+  const showQuickPick = vi.fn();
+  const showInputBox = vi.fn();
+  const openExternal = vi.fn();
   const writeFile = vi.fn(async (_uri: unknown, _content: Uint8Array) => undefined);
   const setStatusBarMessage = vi.fn();
   const executeCommand = vi.fn(async () => undefined);
@@ -43,6 +46,8 @@ const mocks = vi.hoisted(() => {
         html: '',
       },
       reveal: vi.fn(),
+      title: '',
+      visible: true,
       dispose: vi.fn(),
       onDidDispose: (callback: () => void) => disposeHandlers.push(callback),
     };
@@ -66,6 +71,9 @@ const mocks = vi.hoisted(() => {
     showWarningMessage,
     showErrorMessage,
     showSaveDialog,
+    showQuickPick,
+    showInputBox,
+    openExternal,
     writeFile,
     setStatusBarMessage,
     executeCommand,
@@ -89,7 +97,10 @@ vi.mock('vscode', () => ({
     showWarningMessage: mocks.showWarningMessage,
     showErrorMessage: mocks.showErrorMessage,
     showSaveDialog: mocks.showSaveDialog,
+    showQuickPick: mocks.showQuickPick,
+    showInputBox: mocks.showInputBox,
     setStatusBarMessage: mocks.setStatusBarMessage,
+    withProgress: (_options: unknown, task: () => Promise<unknown>) => task(),
     onDidChangeActiveColorTheme: (callback: () => void) => {
       mocks.themeCallbacks.push(callback);
       return { dispose: vi.fn() };
@@ -134,6 +145,8 @@ vi.mock('vscode', () => ({
       return watcher;
     },
   },
+  extensions: { getExtension: () => undefined },
+  env: { openExternal: mocks.openExternal },
   RelativePattern: class RelativePattern {
     constructor(
       public base: string,
@@ -165,6 +178,7 @@ vi.mock('vscode', () => ({
       toString: () => [base.fsPath, ...parts].join('/'),
     }),
   },
+  ProgressLocation: { Window: 10, Notification: 15 },
   ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
   ViewColumn: { Active: 1 },
   StatusBarAlignment: { Left: 1 },
@@ -220,6 +234,12 @@ const waitForPosted = async (
 const lastUpdate = () =>
   [...mocks.posted].reverse().find((message) => message.type === 'update') as
     { type: 'update'; data: any; config: any; appended: boolean } | undefined;
+
+/** Git runs for real here, so a busy computer can take longer than the default of one second. */
+const eventually = <T>(check: () => T | Promise<T>, options = { timeout: 15_000 }) => vi.waitFor(check, options);
+
+// A failed test must not leave its panel open for the next one.
+afterEach(async () => (await import('../src/extension')).deactivate());
 
 describe('extension host with mocked vscode and a real git repository', () => {
   beforeEach(() => {
@@ -278,7 +298,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
 
     const { activate, deactivate } = await import('../src/extension');
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+    await eventually(() => expect(mocks.panels).toHaveLength(1));
     const init = await waitForPosted((message) => message.type === 'init');
     expect(init.data.repoName).toBe(basename(repo));
     deactivate();
@@ -293,12 +313,12 @@ describe('extension host with mocked vscode and a real git repository', () => {
     const { activate, deactivate } = await import('../src/extension');
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+    await eventually(() => expect(mocks.panels).toHaveLength(1));
 
     const handler = mocks.messageHandlers[0];
     const start = mocks.posted.length;
     await handler({ type: 'ready' });
-    await vi.waitFor(() => {
+    await eventually(() => {
       const update = mocks.posted.slice(start).find((message) => message.type === 'update' && !message.appended);
       expect(update).toBeTruthy();
       expect((update as any).data.commits.length).toBeGreaterThan(0);
@@ -315,14 +335,14 @@ describe('extension host with mocked vscode and a real git repository', () => {
     const { activate, deactivate } = await import('../src/extension');
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1));
+    await eventually(() => expect(mocks.panels).toHaveLength(1));
 
     const oldPanel = mocks.panels[0];
     const start = mocks.posted.length;
     await mocks.commands.get('gitNetworkLive.reload')!();
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(2));
+    await eventually(() => expect(mocks.panels).toHaveLength(2));
     expect(oldPanel.dispose).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => {
+    await eventually(() => {
       const init = mocks.posted.slice(start).find((message) => message.type === 'init');
       expect(init).toBeTruthy();
     });
@@ -345,7 +365,6 @@ describe('extension host with mocked vscode and a real git repository', () => {
     git(repo, 'checkout', '-q', 'main');
 
     git(repo, 'merge', '--no-ff', '-m', 'merge feature', 'feature');
-    const mergeSha = git(repo, 'rev-parse', 'HEAD').trim();
 
     write(repo, 'main.txt', 'main 3\n');
     const mainThree = commit(repo, 'main three');
@@ -420,93 +439,49 @@ describe('extension host with mocked vscode and a real git repository', () => {
       expect.objectContaining({ preview: true }),
     );
 
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    await handler({ type: 'checkout', ref: 'feature' });
-    const checkoutUpdate = await waitForPosted(
-      (message) => message.type === 'update' && !message.appended && message.data.branch === 'feature',
-    );
-    expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-      'Checkout feature?',
-      expect.objectContaining({ modal: true, detail: expect.stringContaining('feature') }),
-      'Run',
-    );
-    expect(checkoutUpdate.data.branch).toBe('feature');
+    const shaOf = (ref: string) => git(repo, 'rev-parse', ref).trim();
+    const local = (name: string) => ({ name, kind: 'local', sha: shaOf(name) });
+    const act = async (action: Record<string, unknown>, done: () => boolean) => {
+      mocks.posted.length = 0;
+      await handler({ type: 'action', action });
+      await eventually(() => expect(done()).toBe(true), { timeout: 10_000 });
+      // Only a working state sent after the refresh describes the result; an older read may still arrive before it.
+      const lastOf = (type: string) => mocks.posted.map((message) => message.type).lastIndexOf(type);
+      await eventually(() => expect(lastOf('working')).toBeGreaterThan(lastOf('update')), { timeout: 10_000 });
+    };
+    const lastWorking = () => mocks.posted.filter((message) => message.type === 'working').at(-1) as any;
+
+    await act({ kind: 'checkoutRef', ref: local('feature') }, () => lastUpdate()?.data.branch === 'feature');
     expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('feature');
+    expect(lastWorking().state.undoLabel).toBe('Go back to main');
+    await act({ kind: 'undo' }, () => lastUpdate()?.data.branch === 'main');
 
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    const beforeCheckoutMain = mocks.posted.length;
-    await handler({ type: 'checkout', ref: 'main' });
-    await vi.waitFor(() =>
-      expect(
-        mocks.posted
-          .slice(beforeCheckoutMain)
-          .some((message) => message.type === 'update' && !message.appended && message.data.branch === 'main'),
-      ).toBe(true),
-    );
-    expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('main');
+    mocks.showInputBox.mockResolvedValue('host-feature');
+    mocks.showQuickPick.mockImplementation(async (items: any[]) => items.find((item) => item.value === 'stay'));
+    await act({ kind: 'createBranch', sha: base }, () => lastUpdate() !== undefined);
+    expect(shaOf('host-feature')).toBe(base);
 
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    mocks.setStatusBarMessage.mockClear();
-    await handler({ type: 'createBranch', name: 'host-feature', startSha: base });
-    await vi.waitFor(
-      () => expect(mocks.setStatusBarMessage).toHaveBeenCalledWith('Git Network Live: branch created', 4000),
-      { timeout: 10_000 },
-    );
-    expect(git(repo, 'rev-parse', 'host-feature').trim()).toBe(base);
-
-    write(repo, 'host-feature.txt', 'host feature\n');
     git(repo, 'checkout', '-q', 'host-feature');
+    write(repo, 'host-feature.txt', 'host feature\n');
     const hostFeatureHead = commit(repo, 'host feature commit');
     git(repo, 'checkout', '-q', 'main');
 
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    const beforeMerge = mocks.posted.length;
-    await handler({ type: 'merge', branch: 'host-feature' });
-    const isMergeCommit = (sha: string) =>
-      git(repo, 'rev-list', '--parents', '-n', '1', sha).trim().split(' ').length === 3;
-    await vi.waitFor(
-      () =>
-        expect(
-          mocks.posted
-            .slice(beforeMerge)
-            .some(
-              (message) =>
-                message.type === 'update' &&
-                !message.appended &&
-                message.data.branch === 'main' &&
-                message.data.totalCommits === 10 &&
-                isMergeCommit(message.data.headSha),
-            ),
-        ).toBe(true),
-      { timeout: 10_000 },
-    );
-    const mergeUpdate = mocks.posted
-      .slice(beforeMerge)
-      .find(
-        (message) =>
-          message.type === 'update' &&
-          !message.appended &&
-          message.data.branch === 'main' &&
-          message.data.totalCommits === 10 &&
-          isMergeCommit(message.data.headSha),
-      ) as {
-      type: 'update';
-      data: { totalCommits: number; headSha: string };
-    };
-    expect(mergeUpdate.data.totalCommits).toBe(10);
-    expect(git(repo, 'rev-list', '--parents', '-n', '1', mergeUpdate.data.headSha).trim().split(' ')).toHaveLength(3);
+    const beforeMerge = shaOf('main');
+    mocks.showQuickPick.mockImplementation(async (items: any[]) => items.find((item) => item.value === 'default'));
+    await act({ kind: 'merge', ref: local('host-feature') }, () => lastUpdate()?.data.totalCommits === 10);
+    expect(git(repo, 'rev-list', '--parents', '-n', '1', 'main').trim().split(' ')).toHaveLength(3);
+    await act({ kind: 'undo' }, () => lastUpdate() !== undefined);
+    expect(shaOf('main')).toBe(beforeMerge);
 
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    await handler({ type: 'cherryPick', sha: hostFeatureHead });
-    await waitForPosted(
-      (message) => message.type === 'update' && !message.appended && message.data.headSha !== mergeSha,
-    );
+    mocks.showWarningMessage.mockResolvedValue('Cherry-pick');
+    await act({ kind: 'cherryPick', shas: [hostFeatureHead] }, () => lastUpdate() !== undefined);
     expect(git(repo, 'show', 'HEAD:host-feature.txt')).toContain('host feature');
-    expect(git(repo, 'rev-parse', 'HEAD').trim()).not.toBe(hostFeatureHead);
+    expect(shaOf('main')).not.toBe(beforeMerge);
 
     const watcher = mocks.watchers[0];
     expect(watcher).toBeDefined();
-    expect(String(watcher.pattern.pattern)).toBe('.git/HEAD');
+    expect(String(watcher.pattern.pattern)).toBe('HEAD');
+    expect(basename(watcher.pattern.base.fsPath)).toBe('.git');
     watcher.changeCallback();
     watcher.changeCallback();
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -522,7 +497,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
 
     mocks.showWarningMessage.mockResolvedValue('Run');
     await handler({ type: 'fetch' });
-    await vi.waitFor(
+    await eventually(
       () => expect(mocks.setStatusBarMessage).toHaveBeenCalledWith(expect.stringContaining('fetched and pruned'), 3000),
       { timeout: 10_000 },
     );
@@ -587,7 +562,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await handler({ type: 'loadCommitFiles', sha: baseSha });
     const beforeFiles = mocks.posted.length;
     await handler({ type: 'loadCommitFiles', sha: baseSha });
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(
         mocks.posted.slice(beforeFiles).some((message) => message.type === 'commitFiles' && message.sha === baseSha),
       ).toBe(true),
@@ -602,7 +577,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     await handler({ type: 'loadCompareFiles', a: baseSha, b: baseSha });
     const beforeCompare = mocks.posted.length;
     await handler({ type: 'loadCompareFiles', a: baseSha, b: baseSha });
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(
         mocks.posted
           .slice(beforeCompare)
@@ -618,21 +593,23 @@ describe('extension host with mocked vscode and a real git repository', () => {
 
     mocks.showWarningMessage.mockResolvedValue(undefined);
     const updatesBefore = mocks.posted.filter((message) => message.type === 'update').length;
-    await handler({ type: 'checkout', ref: 'main' });
+    await handler({ type: 'action', action: { kind: 'revert', sha: baseSha } });
+    await eventually(() => expect(mocks.showWarningMessage).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(mocks.posted.filter((message) => message.type === 'update').length).toBe(updatesBefore);
-    expect(mocks.showWarningMessage).toHaveBeenCalledWith('Checkout main?', expect.anything(), 'Run');
+    expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(baseSha);
 
     git(repo, 'remote', 'add', 'origin', '/definitely/not/a/repo');
     mocks.showWarningMessage.mockReset();
     await handler({ type: 'fetch' });
     await waitForPosted((message) => message.type === 'toast' && String(message.message).startsWith('Fetch failed:'));
-    expect(mocks.showErrorMessage).toHaveBeenCalled();
+    // What a remote says must not reach a notification, where VS Code would turn it into command links.
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
 
     mocks.folderOverride = [];
     mocks.showErrorMessage.mockClear();
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(mocks.showErrorMessage).toHaveBeenCalledWith('Git Network Live: open a folder in a workspace first.'),
     );
 
@@ -642,7 +619,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     mocks.folderOverride = [{ uri: { fsPath: nonRepo, scheme: 'file' }, name: 'nonrepo' }];
     mocks.showErrorMessage.mockClear();
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() =>
+    await eventually(() =>
       expect(mocks.showErrorMessage).toHaveBeenCalledWith(
         'Git Network Live: the active folder is not a Git repository.',
       ),
@@ -667,32 +644,34 @@ describe('extension host with mocked vscode and a real git repository', () => {
       (message) => message.type === 'update' && !message.appended && message.data.totalCommits === 0,
     );
     expect(emptyUpdate.data.commits).toEqual([]);
-    expect(mocks.panels).toHaveLength(2);
+    // Switching repositories reuses the panel.
+    expect(mocks.panels).toHaveLength(1);
 
-    mocks.disposeHandlers[0]();
     handler = mocks.messageHandlers[mocks.messageHandlers.length - 1];
     mocks.posted.length = 0;
-    await handler({ type: 'loadCommitFiles', sha: 'not-a-sha' });
-    const invalidFiles = await waitForPosted((message) => message.type === 'error');
-    expect(invalidFiles.message).toContain('Invalid commit identifier');
-
-    mocks.posted.length = 0;
+    await handler({ type: 'loadCommitFiles', sha: '--output=x' });
     await handler({ type: 'loadCompareFiles', a: 'not-a-sha', b: 'also-not-a-sha' });
-    const invalidCompare = await waitForPosted((message) => message.type === 'error');
-    expect(invalidCompare.message).toContain('Invalid commit identifier');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The working state is sent on its own schedule and says nothing about these requests.
+    expect(mocks.posted.filter((message) => message.type !== 'working' && message.type !== 'repos')).toEqual([]);
+    await handler({ type: 'loadCommitFiles', sha: 'f'.repeat(40) });
+    await waitForPosted((message) => message.type === 'error');
 
     mocks.posted.length = 0;
     mocks.showErrorMessage.mockClear();
     mocks.executeCommand.mockRejectedValue(new Error('diff failed'));
     await handler({ type: 'openDiff', a: '', b: '', path: 'x.txt', title: 'x' });
-    await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledWith('Git Network Live: diff failed'));
+    await eventually(() =>
+      expect(mocks.showErrorMessage).toHaveBeenCalledWith('Git Network Live: Could not open the diff.', 'Show Log'),
+    );
 
     mocks.posted.length = 0;
-    mocks.showErrorMessage.mockClear();
-    mocks.showWarningMessage.mockResolvedValue('Run');
-    await handler({ type: 'merge', branch: 'does-not-exist' });
-    await waitForPosted((message) => message.type === 'toast' && String(message.message).length > 0);
-    expect(mocks.showErrorMessage).toHaveBeenCalled();
+    mocks.showQuickPick.mockImplementation(async (items: any[]) => items[0]);
+    await handler({
+      type: 'action',
+      action: { kind: 'merge', ref: { name: 'does-not-exist', kind: 'local', sha: 'f'.repeat(40) } },
+    });
+    await waitForPosted((message) => message.type === 'toast' && message.level === 'error');
 
     rmSync(join(empty, '.git', 'HEAD'), { force: true, maxRetries: 5, retryDelay: 150 });
     rmSync(join(empty, '.git', 'objects'), { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
@@ -701,10 +680,202 @@ describe('extension host with mocked vscode and a real git repository', () => {
     const loadError = await waitForPosted((message) => message.type === 'error');
     expect(loadError.message.length).toBeGreaterThan(0);
 
-    mocks.showErrorMessage.mockClear();
     await handler({ type: 'refresh' });
-    await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+    await waitForPosted((message) => message.type === 'loadError');
 
+    deactivate();
+  });
+
+  it('keeps deep results across refreshes until a ref moves', async () => {
+    const repo = initRepo();
+    mocks.repoRoot = repo;
+    write(repo, '.env', 'KEY=dummy\n');
+    commit(repo, 'base');
+
+    const { activate, deactivate } = await import('../src/extension');
+    const globalState = { get: () => undefined, update: async () => undefined };
+    await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [], globalState } as never);
+    await mocks.commands.get('gitNetworkLive.open')!();
+    await waitForPosted((message) => message.type === 'findings' && message.deepScanned === false);
+
+    const handler = mocks.messageHandlers[0];
+    const hasSecret = (message: any) => message.findings.some((f: any) => f.rule === 'secret-like-path');
+    await handler({ type: 'runDeepScan' });
+    expect(hasSecret(await waitForPosted((message) => message.deepScanned === true))).toBe(true);
+
+    mocks.posted.length = 0;
+    await handler({ type: 'refresh' });
+    const refreshed = await waitForPosted((message) => message.type === 'findings');
+    expect(refreshed.deepScanned).toBe(true);
+    expect(hasSecret(refreshed)).toBe(true);
+
+    git(repo, 'update-ref', 'refs/remotes/origin/other', 'HEAD');
+    mocks.posted.length = 0;
+    await handler({ type: 'refresh' });
+    expect((await waitForPosted((message) => message.type === 'findings')).deepScanned).toBe(true);
+
+    write(repo, 'b.txt', 'b\n');
+    commit(repo, 'moves main');
+    mocks.posted.length = 0;
+    await handler({ type: 'refresh' });
+    const moved = await waitForPosted((message) => message.type === 'findings');
+    expect(moved.deepScanned).toBe(false);
+    expect(hasSecret(moved)).toBe(false);
+    deactivate();
+  });
+
+  it('watches the real git directories of a linked worktree', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', 'one\n');
+    commit(repo, 'base');
+    const parent = mkdtempSync(join(tmpdir(), 'gnl-worktree-'));
+    repos.push(parent);
+    const worktree = join(parent, 'linked');
+    git(repo, 'worktree', 'add', '-q', '-b', 'linked', worktree);
+    mocks.repoRoot = worktree;
+
+    const { activate, deactivate } = await import('../src/extension');
+    await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
+    await mocks.commands.get('gitNetworkLive.open')!();
+    await eventually(() => expect(mocks.watchers).toHaveLength(7));
+    const baseOf = (pattern: string) =>
+      mocks.watchers.find((watcher) => watcher.pattern.pattern === pattern).pattern.base.fsPath as string;
+    expect(existsSync(join(baseOf('HEAD'), 'HEAD'))).toBe(true);
+    expect(existsSync(join(baseOf('refs/**'), 'refs', 'heads', 'linked'))).toBe(true);
+    expect(baseOf('HEAD')).not.toBe(baseOf('refs/**'));
+    deactivate();
+  });
+
+  it('sends working state, repositories and conflict forecasts, and opens web pages', async () => {
+    const repo = initRepo();
+    mocks.repoRoot = repo;
+    write(repo, 'a.txt', 'one\n');
+    const base = commit(repo, 'base');
+    git(repo, 'checkout', '-q', '-b', 'conflicting');
+    write(repo, 'a.txt', 'theirs\n');
+    commit(repo, 'theirs');
+    git(repo, 'checkout', '-q', '-b', 'harmless', base);
+    write(repo, 'b.txt', 'b\n');
+    commit(repo, 'harmless');
+    git(repo, 'checkout', '-q', 'main');
+    write(repo, 'a.txt', 'ours\n');
+    commit(repo, 'ours');
+    git(repo, 'remote', 'add', 'origin', 'git@github.com:owner/project.git');
+    write(repo, 'new.txt', 'new\n');
+
+    const { activate, deactivate } = await import('../src/extension');
+    await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
+    await mocks.commands.get('gitNetworkLive.open')!();
+    const working = await waitForPosted((message) => message.type === 'working');
+    expect(working.state).toMatchObject({
+      branch: 'main',
+      counts: { untracked: 1, staged: 0 },
+      operation: { kind: 'none' },
+      remotes: ['origin'],
+      webUrl: 'https://github.com/owner/project',
+    });
+    const repositories = await waitForPosted((message) => message.type === 'repos');
+    expect(repositories.repos).toHaveLength(1);
+
+    const handler = mocks.messageHandlers[0];
+    await handler({ type: 'requestForecast' });
+    const forecast = await waitForPosted((message) => message.type === 'forecast');
+    expect(forecast.base).toBe('main');
+    expect(forecast.results.conflicting).toMatchObject({ status: 'conflict', files: ['a.txt'] });
+    expect(forecast.results.harmless.status).toBe('clean');
+
+    await handler({ type: 'openWeb', page: 'issue', value: '12' });
+    await eventually(() => expect(mocks.openExternal).toHaveBeenCalled());
+    expect(String(mocks.openExternal.mock.calls[0][0])).toBe('https://github.com/owner/project/issues/12');
+
+    mocks.executeCommand.mockReset().mockResolvedValue(undefined);
+    await handler({ type: 'openFile', path: '../outside.txt' });
+    await handler({ type: 'openFile', path: '.git/config' });
+    if (process.platform !== 'win32') {
+      symlinkSync(join(tmpdir(), 'gnl-does-not-exist'), join(repo, 'dangling'));
+      await handler({ type: 'openFile', path: 'dangling' });
+    }
+    await handler({ type: 'openFile', path: 'new.txt' });
+    await eventually(() => expect(mocks.executeCommand).toHaveBeenCalledTimes(1));
+    expect((mocks.executeCommand.mock.calls as any[])[0][1].fsPath).toBe(
+      join(working ? repositories.current : repo, 'new.txt'),
+    );
+
+    // A deleted file has no real path but still has a diff.
+    mocks.executeCommand.mockClear();
+    await handler({ type: 'openChange', path: 'gone/deleted.txt', state: 'unstaged' });
+    await eventually(() => expect(mocks.executeCommand).toHaveBeenCalledWith('git.openChange', expect.anything()));
+
+    await handler({ type: 'selectRepo', root: tmpdir() });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mocks.posted.filter((message) => message.type === 'init')).toHaveLength(1);
+    deactivate();
+  });
+
+  it('keeps an undo that failed, so that it can be tried again', async () => {
+    const repo = initRepo();
+    mocks.repoRoot = repo;
+    write(repo, 'a.txt', 'one\n');
+    const base = commit(repo, 'base');
+    git(repo, 'checkout', '-q', '-b', 'topic');
+    write(repo, 'a.txt', 'two\n');
+    const topic = commit(repo, 'topic');
+    git(repo, 'checkout', '-q', 'main');
+
+    const { activate } = await import('../src/extension');
+    await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
+    await mocks.commands.get('gitNetworkLive.open')!();
+    await waitForPosted((message) => message.type === 'init');
+    const handler = mocks.messageHandlers[0];
+    const working = () => (mocks.posted.filter((message) => message.type === 'working').at(-1) as any)?.state;
+    mocks.showQuickPick.mockImplementation(async (items: any[]) => items[0]);
+    await handler({ type: 'action', action: { kind: 'merge', ref: { name: 'topic', kind: 'local', sha: topic } } });
+    await eventually(() => expect(working()?.undoLabel).toBe('Undo merge of topic'));
+
+    write(repo, 'a.txt', 'edited\n');
+    mocks.posted.length = 0;
+    await handler({ type: 'action', action: { kind: 'undo' } });
+    await waitForPosted((message) => message.type === 'toast' && message.level === 'error');
+    await eventually(() => expect(working()?.undoLabel).toBe('Undo merge of topic'));
+    expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(topic);
+
+    git(repo, 'checkout', '--', 'a.txt');
+    await handler({ type: 'action', action: { kind: 'undo' } });
+    await eventually(() => expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(base));
+  });
+
+  it('stays closed and does not fetch by default, and searches unloaded history', async () => {
+    const repo = initRepo();
+    mocks.repoRoot = repo;
+    write(repo, 'a.txt', '0\n');
+    const oldest = commit(repo, 'needle in old history');
+    for (let i = 1; i <= 6; i += 1) {
+      write(repo, 'a.txt', `${i}\n`);
+      commit(repo, `change ${i}`);
+    }
+    delete mocks.configValues.autoOpen;
+    delete mocks.configValues.autoFetchIntervalSeconds;
+
+    const { activate, deactivate } = await import('../src/extension');
+    await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(mocks.panels).toHaveLength(0);
+
+    await mocks.commands.get('gitNetworkLive.open')!();
+    const init = await waitForPosted((message) => message.type === 'init');
+    expect(init.config.autoFetchIntervalSeconds).toBe(0);
+    expect(init.data.commits.some((item: any) => item.sha === oldest)).toBe(false);
+
+    const handler = mocks.messageHandlers[0];
+    await Promise.all([
+      handler({ type: 'searchHistory', query: 'change' }),
+      handler({ type: 'searchHistory', query: 'NEEDLE' }),
+    ]);
+    await waitForPosted((message) => message.type === 'searchResults' && message.query === 'NEEDLE');
+    const results = mocks.posted.filter((message) => message.type === 'searchResults');
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ query: 'NEEDLE', truncated: false });
+    expect((results[0] as any).commits.map((item: any) => item.sha)).toEqual([oldest]);
     deactivate();
   });
 
@@ -741,13 +912,13 @@ describe('extension host with mocked vscode and a real git repository', () => {
     const { activate, deactivate } = await import('../src/extension');
     await activate({ extensionUri: { fsPath: '/ext' }, subscriptions: [] } as never);
     await mocks.commands.get('gitNetworkLive.open')!();
-    await vi.waitFor(() => expect(mocks.panels).toHaveLength(1), { timeout: 10_000 });
+    await eventually(() => expect(mocks.panels).toHaveLength(1), { timeout: 10_000 });
 
     const handler = mocks.messageHandlers[0];
     mocks.posted.length = 0;
     const validSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString('base64');
     await handler({ type: 'exportSvg', filename: 'git-network.svg', svg: validSvg });
-    await vi.waitFor(() => expect(mocks.posted.some((message) => message.type === 'exportSaved')).toBe(true), {
+    await eventually(() => expect(mocks.posted.some((message) => message.type === 'exportSaved')).toBe(true), {
       timeout: 10_000,
     });
     expect(mocks.writeFile).toHaveBeenCalledWith(

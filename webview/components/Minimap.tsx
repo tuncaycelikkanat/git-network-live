@@ -1,10 +1,10 @@
 import { memo } from 'preact/compat';
-import { useMemo, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
-import type { GraphLayout } from '../../src/graphLayout';
+import { clampViewport, verticalScale, type GraphLayout } from '../../src/graphLayout';
 import type { Viewport } from '../../src/types';
 import { getGraphPalette, type GraphPalette } from '../theme';
-import { clamp, clampViewportToBounds } from '../utils';
+import { clamp } from '../utils';
 
 interface MinimapProps {
   layout: GraphLayout;
@@ -16,6 +16,82 @@ interface MinimapProps {
   totalCommits?: number;
   onViewportChange: (viewport: Viewport) => void;
 }
+
+const PAD_X = 32;
+const PAD_Y = 18;
+
+/** Part of the graph that the minimap covers. Its two axes scale separately, so long histories fill the strip. */
+function extent(layout: GraphLayout) {
+  return {
+    width: Math.max(layout.width, 320) + PAD_X * 2,
+    height: Math.max(layout.height, 120) + PAD_Y * 2,
+  };
+}
+
+/** Redraws only when the graph, the theme or the size changes. Panning moves the frame above it. */
+const Overview = memo(function Overview({ layout, dark }: { layout: GraphLayout; dark: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const update = () => {
+      const { width, height } = canvas.getBoundingClientRect();
+      setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || size.width === 0 || size.height === 0) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(size.width * ratio);
+    canvas.height = Math.round(size.height * ratio);
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const area = extent(layout);
+    const scaleX = size.width / area.width;
+    const scaleY = size.height / area.height;
+    context.scale(ratio, ratio);
+
+    const lines = new Map<string, number[][]>();
+    for (const edge of layout.edges) {
+      const color = dark ? edge.color : edge.colorLight;
+      const group = lines.get(color);
+      if (group) group.push(edge.points);
+      else lines.set(color, [edge.points]);
+    }
+    context.globalAlpha = 0.75;
+    for (const [color, routes] of lines) {
+      context.strokeStyle = color;
+      context.beginPath();
+      for (const points of routes) {
+        for (let i = 0; i < points.length; i += 2) {
+          const x = (points[i] + PAD_X) * scaleX;
+          const y = (points[i + 1] + PAD_Y) * scaleY;
+          if (i === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+      }
+      context.stroke();
+    }
+    context.globalAlpha = 1;
+    // Dots only help while they do not merge into the lines.
+    if (layout.nodes.size * 3 < size.width) {
+      for (const node of layout.nodes.values()) {
+        context.fillStyle = dark ? node.color : node.colorLight;
+        context.fillRect((node.x + PAD_X) * scaleX - 1.25, (node.y + PAD_Y) * scaleY - 1.25, 2.5, 2.5);
+      }
+    }
+  }, [layout, dark, size]);
+
+  return <canvas ref={ref} className="minimap-bitmap" />;
+});
 
 export const Minimap = memo(function Minimap({
   layout,
@@ -29,147 +105,71 @@ export const Minimap = memo(function Minimap({
 }: MinimapProps) {
   const dragging = useRef(false);
   const palette = customPalette ?? getGraphPalette(dark);
-  const padX = 32;
-  const padY = 18;
-  const vbX = -padX;
-  const vbY = -padY;
-  const vbW = Math.max(layout.width, 320) + padX * 2;
-  const vbH = Math.max(layout.height, 120) + padY * 2;
-
-  const world = {
-    x: -viewport.x / viewport.k,
-    y: -viewport.y / viewport.k,
-    width: viewSize.width / viewport.k,
-    height: viewSize.height / viewport.k,
-  };
-
-  const staticLayer = useMemo(() => {
-    const nodes = Array.from(layout.nodes.values());
-    return (
-      <>
-        {layout.rails.map((rail) => (
-          <line
-            key={`mr-${rail.index}`}
-            x1={0}
-            y1={rail.y}
-            x2={Math.max(layout.width, 320)}
-            y2={rail.y}
-            stroke={palette.railGuide}
-            stroke-width="1"
-          />
-        ))}
-
-        {layout.edges.map((edge) => (
-          <path
-            key={`${edge.from}-${edge.to}`}
-            d={edge.path}
-            fill="none"
-            stroke={dark ? edge.color : edge.colorLight}
-            stroke-width="2.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            opacity="0.72"
-          />
-        ))}
-
-        {nodes.map((node) => (
-          <circle
-            key={node.sha}
-            cx={node.x}
-            cy={node.y}
-            r={node.isMerge ? 5.5 : 4}
-            fill={dark ? node.color : node.colorLight}
-            opacity="0.95"
-          />
-        ))}
-      </>
-    );
-  }, [layout, dark, palette.railGuide]);
+  const area = extent(layout);
+  const { x, y, k } = viewport;
+  const ky = verticalScale(k);
 
   const updateFromEvent = (event: JSX.TargetedPointerEvent<SVGSVGElement>) => {
-    const svg = event.currentTarget;
-    const box = svg.getBoundingClientRect();
+    const box = event.currentTarget.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return;
-
-    const scale = Math.min(box.width / vbW, box.height / vbH);
-    const renderedW = vbW * scale;
-    const renderedH = vbH * scale;
-    const offsetX = (box.width - renderedW) / 2;
-    const offsetY = (box.height - renderedH) / 2;
-
-    const fx = clamp((event.clientX - box.left - offsetX) / renderedW, 0, 1);
-    const fy = clamp((event.clientY - box.top - offsetY) / renderedH, 0, 1);
-    const pointX = vbX + fx * vbW;
-    const pointY = vbY + fy * vbH;
-
+    const pointX = clamp((event.clientX - box.left) / box.width, 0, 1) * area.width - PAD_X;
+    const pointY = clamp((event.clientY - box.top) / box.height, 0, 1) * area.height - PAD_Y;
     onViewportChange(
-      clampViewportToBounds(
-        {
-          x: viewSize.width / 2 - pointX * viewport.k,
-          y: viewSize.height / 2 - pointY * viewport.k,
-          k: viewport.k,
-        },
-        { width: layout.width, height: layout.height },
-        viewSize,
-        48,
-      ),
+      clampViewport({ x: viewSize.width / 2 - pointX * k, y: viewSize.height / 2 - pointY * ky, k }, layout, viewSize),
     );
   };
 
-  const countText =
-    loadedCommits !== undefined && totalCommits !== undefined
-      ? `${loadedCommits}/${totalCommits} · ${Math.round(viewport.k * 100)}%`
-      : `${Math.round(viewport.k * 100)}%`;
+  const percent = (value: number) => `${clamp(value, -0.05, 1.05) * 100}%`;
+  const left = (-x / k + PAD_X) / area.width;
+  const top = (-y / ky + PAD_Y) / area.height;
+  const right = left + viewSize.width / k / area.width;
+  const bottom = top + viewSize.height / ky / area.height;
 
   return (
     <div className="minimap" role="region" aria-label="Graph minimap">
+      <Overview layout={layout} dark={dark} />
       <svg
-        viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
-        preserveAspectRatio="xMidYMid meet"
         className="minimap-svg"
-        role="img"
-        aria-label="Minimap overview"
+        aria-hidden="true"
         onPointerDown={(event) => {
           dragging.current = true;
           try {
             event.currentTarget.setPointerCapture(event.pointerId);
           } catch {
-            // Synthetic/pointerless events still need the click to apply.
+            // Without capture the press itself still moves the view.
           }
           updateFromEvent(event);
         }}
         onPointerMove={(event) => {
-          if (!dragging.current) return;
-          updateFromEvent(event);
+          if (dragging.current) updateFromEvent(event);
         }}
         onPointerUp={(event) => {
           dragging.current = false;
           try {
             event.currentTarget.releasePointerCapture(event.pointerId);
           } catch {
-            // Ignore releases for pointers that were never captured.
+            // The pointer was never captured.
           }
         }}
         onPointerCancel={() => {
           dragging.current = false;
         }}
       >
-        <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="transparent" />
-        {staticLayer}
         <rect
-          x={world.x}
-          y={world.y}
-          width={Math.max(18, world.width)}
-          height={Math.max(18, world.height)}
-          rx="4"
+          x={percent(left)}
+          y={percent(top)}
+          width={percent(Math.max(0.004, clamp(right, -0.05, 1.05) - clamp(left, -0.05, 1.05)))}
+          height={percent(Math.max(0.06, clamp(bottom, -0.05, 1.05) - clamp(top, -0.05, 1.05)))}
           fill={palette.minimapViewportFill}
           stroke={palette.accent}
-          stroke-width="2"
-          vector-effect="non-scaling-stroke"
           pointer-events="none"
         />
       </svg>
-      <span className="minimap-meta">{countText}</span>
+      <span className="minimap-meta">
+        {loadedCommits !== undefined && totalCommits !== undefined
+          ? `${loadedCommits}/${totalCommits} · ${Math.round(k * 100)}%`
+          : `${Math.round(k * 100)}%`}
+      </span>
     </div>
   );
 });

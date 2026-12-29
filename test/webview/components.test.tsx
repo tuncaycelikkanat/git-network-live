@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
-import { fireEvent, render } from '@testing-library/preact';
+import { fireEvent, render, screen, within } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
 import { Minimap } from '../../webview/components/Minimap';
-import { Toolbar } from '../../webview/components/Toolbar';
-import { CommitDrawer } from '../../webview/components/CommitDrawer';
+import { Toolbar, type ToolbarProps } from '../../webview/components/Toolbar';
+import { CommitDetails } from '../../webview/components/CommitDetails';
 import { ContextMenu } from '../../webview/components/ContextMenu';
-import { Tooltip } from '../../webview/components/Tooltip';
-import { buildGraphLayout, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
-import type { Commit, FileChange } from '../../src/types';
+import { DetailsPanel, type DetailsPanelProps } from '../../webview/components/DetailsPanel';
+import { treeRows } from '../../webview/components/FileList';
+import { OperationBanner } from '../../webview/components/OperationBanner';
+import { Splitter } from '../../webview/components/Splitter';
+import {
+  commitMenu,
+  refMenu,
+  stashMenu,
+  workingMenu,
+  type MenuContext,
+  type MenuEntry,
+  type MenuItem,
+} from '../../webview/menus';
+import { buildGraphLayout, verticalScale, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
+import type { Commit, FileChange, RefTarget } from '../../src/types';
 import { EMPTY_TREE } from '../../webview/utils';
+import { makeWorking } from '../helpers/fixture';
 
 const commit = (overrides: Partial<Commit>): Commit => ({
   sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -93,7 +106,7 @@ describe('Minimap', () => {
     const pointY = -padY + 0.5 * vbH;
     expect(onViewportChange).toHaveBeenCalledWith({
       x: (800 - Math.max(1, graph.width) * 2) / 2,
-      y: 600 / 2 - pointY * 2,
+      y: 600 / 2 - pointY * verticalScale(2),
       k: 2,
     });
   });
@@ -205,544 +218,585 @@ describe('Minimap', () => {
   });
 });
 
+const SHA_1 = '1'.repeat(40);
+const SHA_2 = '2'.repeat(40);
+const SHA_3 = '3'.repeat(40);
+
 describe('Toolbar', () => {
-  const renderToolbar = (overrides: Partial<Parameters<typeof Toolbar>[0]> = {}) => {
-    const props = {
-      search: '',
-      onSearchChange: vi.fn(),
-      authors: [
-        { key: 'a', name: 'Kerem Acar', color: '#58a6ff', count: 12 },
-        { key: 'b', name: 'Tuncay Çelikkanat', color: '#ff7b72', count: 7 },
-      ],
-      authorFilter: new Set<string>(),
-      onToggleAuthor: vi.fn(),
-      branches: ['main', 'develop', 'feature/x'],
-      branchFilter: new Set<string>(),
-      onToggleBranch: vi.fn(),
-      dateFrom: '',
-      dateTo: '',
-      onDateFrom: vi.fn(),
-      onDateTo: vi.fn(),
-      onResetFilters: vi.fn(),
-      onFetch: vi.fn(),
-      onExportSvg: vi.fn(),
-      onExportPng: vi.fn(),
-      onFocusLatest: vi.fn(),
-      loadedCommits: 20,
-      totalCommits: 40,
-      live: true,
-      lastUpdate: Date.UTC(2026, 0, 15, 12, 0, 0),
-      showFilters: false,
-      onToggleFilters: vi.fn(),
-      ...overrides,
-    };
-    const view = render(<Toolbar {...props} />);
-    return { ...props, ...view, props };
-  };
+  const makeProps = (overrides: Partial<ToolbarProps> = {}): ToolbarProps => ({
+    repos: [{ root: '/r/app', name: 'app' }],
+    currentRepo: '/r/app',
+    onSelectRepo: vi.fn(),
+    branch: 'main',
+    headSha: SHA_1,
+    working: makeWorking({ branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1 }),
+    onShowHead: vi.fn(),
+    onAction: vi.fn(),
+    onFetch: vi.fn(),
+    refs: [
+      { name: 'main', kind: 'local' },
+      { name: 'feature/x', kind: 'local' },
+      { name: 'origin/main', kind: 'remote' },
+    ],
+    branchFilter: [],
+    onBranchFilter: vi.fn(),
+    authors: [
+      { key: 'a', name: 'Kerem Acar', color: '#58a6ff', count: 12 },
+      { key: 'b', name: 'Tuncay Çelikkanat', color: '#ff7b72', count: 7 },
+    ],
+    authorFilter: [],
+    onAuthorFilter: vi.fn(),
+    onHighlightAuthor: vi.fn(),
+    dateFrom: '',
+    dateTo: '',
+    onDates: vi.fn(),
+    search: {
+      inputRef: { current: null },
+      value: '',
+      onChange: vi.fn(),
+      matchCount: 0,
+      activeIndex: -1,
+      pending: false,
+      onStep: vi.fn(),
+      onlyMatches: false,
+      onOnlyMatchesChange: vi.fn(),
+    },
+    view: 'split',
+    onViewChange: vi.fn(),
+    problemCount: 0,
+    healthOpen: false,
+    onToggleHealth: vi.fn(),
+    layoutMode: 'branch',
+    onLayoutModeChange: vi.fn(),
+    theme: 'auto',
+    onThemeChange: vi.fn(),
+    showTags: true,
+    onShowTagsChange: vi.fn(),
+    showMinimap: false,
+    onShowMinimapChange: vi.fn(),
+    onShowWorking: vi.fn(),
+    onFitNetwork: vi.fn(),
+    onExportSvg: vi.fn(),
+    onExportPng: vi.fn(),
+    fullscreen: false,
+    onToggleFullscreen: vi.fn(),
+    onShowShortcuts: vi.fn(),
+    ...overrides,
+  });
+  const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
-  it('filters the search input and toggles the filter panel', () => {
-    const { onSearchChange, onToggleFilters, container, rerender, props } = renderToolbar();
+  it('hides the repository picker for a single repository and switches between several', () => {
+    const props = makeProps();
+    const { rerender } = render(<Toolbar {...props} />);
+    expect(screen.queryByRole('button', { name: /^Repository/ })).toBeNull();
 
-    const input = container.querySelector('.search-input') as HTMLInputElement;
-    expect(input.placeholder).toContain('Search commits');
-    fireEvent.input(input, { target: { value: 'kerem' } });
-    expect(onSearchChange).toHaveBeenCalledWith('kerem');
-
-    expect(container.querySelector('.filter-panel')).toBeNull();
-    fireEvent.click(container.querySelector('button[aria-label="Filters"]')!);
-    expect(onToggleFilters).toHaveBeenCalledTimes(1);
-
-    rerender(<Toolbar {...props} showFilters />);
-    expect(container.querySelector('.filter-panel')).not.toBeNull();
+    rerender(<Toolbar {...props} repos={[...props.repos, { root: '/r/api', name: 'api' }]} />);
+    fireEvent.click(button(/^Repository: app/));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'api' }));
+    expect(props.onSelectRepo).toHaveBeenCalledWith('/r/api');
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('shows filter counts, author/branch toggles, date inputs, reset and overflow', () => {
-    const { onToggleAuthor, onToggleBranch, onDateFrom, onResetFilters, container } = renderToolbar({
-      showFilters: true,
-      authorFilter: new Set(['a']),
-      branchFilter: new Set(['main']),
-      dateFrom: '2026-01-01',
-      branches: ['main', 'develop', 'feature/x', ...Array.from({ length: 398 }, (_, index) => `branch/${index}`)],
-    });
-
-    expect(container.querySelector('.count-badge')?.textContent).toBe('3');
-    fireEvent.click(container.querySelectorAll('.filter-row input')[0]);
-    expect(onToggleAuthor).toHaveBeenCalledWith('a');
-    fireEvent.click(container.querySelectorAll('.filter-row input')[2]);
-    expect(onToggleBranch).toHaveBeenCalledWith('main');
-
-    const dates = container.querySelectorAll('input[type="date"]');
-    fireEvent.change(dates[0], { target: { value: '2026-02-01' } });
-    fireEvent.change(dates[1], { target: { value: '2026-03-01' } });
-    expect(onDateFrom).toHaveBeenCalledWith('2026-02-01');
-
-    expect(container.querySelector('.filter-note')?.textContent).toBe('+1 more refs');
-    fireEvent.click(container.querySelector('.filter-head .btn.tiny')!);
-    expect(onResetFilters).toHaveBeenCalledTimes(1);
+  it('shows the branch with its distance to the upstream', () => {
+    render(<Toolbar {...makeProps()} />);
+    expect(screen.getByLabelText('2 ahead')).toBeTruthy();
+    expect(screen.getByLabelText('1 behind')).toBeTruthy();
+    expect(document.querySelector('.branch-status')?.getAttribute('title')).toContain(
+      '2 ahead of and 1 behind origin/main',
+    );
   });
 
-  it('reports paused state and invokes fetch/export/latest actions', () => {
-    const { onFetch, onExportSvg, onExportPng, onFocusLatest, container, live, lastUpdate } = renderToolbar({
-      live: false,
-      lastUpdate: null,
-    });
+  it('disables pull and push with a reason when they cannot work', () => {
+    const props = makeProps({ working: makeWorking({ remotes: [] }) });
+    const { rerender } = render(<Toolbar {...props} />);
+    expect(button('Push').disabled).toBe(true);
+    expect(button('Push').title).toBe('This repository has no remote');
 
-    expect(container.querySelector('.status-indicator')?.getAttribute('title')).toContain('Paused');
+    rerender(<Toolbar {...props} branch={null} working={makeWorking()} />);
+    expect(button('Pull').title).toBe('Check out a branch first');
 
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Fetch'))!);
-    expect(onFetch).toHaveBeenCalledTimes(1);
-    fireEvent.click(Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Latest'))!);
-    expect(onFocusLatest).toHaveBeenCalledTimes(1);
+    rerender(<Toolbar {...props} working={makeWorking({ operation: { kind: 'merge' } })} />);
+    expect(button('Pull').title).toBe('Finish or abort the merge first');
+    expect(button('Push').disabled).toBe(false);
 
-    fireEvent.click(container.querySelector('button[aria-label="More actions"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Export SVG'))!,
-    );
-    expect(onExportSvg).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(container.querySelector('button[aria-label="More actions"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Export PNG'))!,
-    );
-    expect(onExportPng).toHaveBeenCalledTimes(1);
-
-    expect(live).toBe(false);
-    expect(lastUpdate).toBeNull();
+    rerender(<Toolbar {...props} working={makeWorking({ upstream: null })} />);
+    expect(button('Pull').disabled).toBe(true);
+    expect(button('Push').title).toBe('Publish main');
   });
 
-  it('controls View menu options, authors toggle, and closes popovers on Escape and outside click', () => {
-    const onLabelModeChange = vi.fn();
-    const onToggleTags = vi.fn();
-    const onToggleMinimap = vi.fn();
-    const onToggleFullscreen = vi.fn();
-    const onToggleAuthors = vi.fn();
-    const onCloseFilters = vi.fn();
-    const { container } = renderToolbar({
-      onLabelModeChange,
-      onToggleTags,
-      onToggleMinimap,
-      onToggleFullscreen,
-      onToggleAuthors,
-      onCloseFilters,
-      showFilters: true,
-    });
+  it('filters by branch and author from searchable lists', () => {
+    const props = makeProps({ branchFilter: ['gone/branch'] });
+    render(<Toolbar {...props} />);
+    fireEvent.click(button('Filter by branch'));
+    const panel = screen.getByRole('dialog', { name: 'Filter by branch' });
+    expect(document.activeElement).toBe(within(panel).getByRole('textbox'));
+    // A saved branch that no longer exists can still be cleared.
+    expect(within(panel).getByRole('checkbox', { name: 'gone/branch' })).toBeTruthy();
+    fireEvent.input(within(panel).getByRole('textbox'), { target: { value: 'feat' } });
+    expect(within(panel).getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole('checkbox'));
+    expect(props.onBranchFilter).toHaveBeenCalledWith(['gone/branch', 'feature/x']);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Clear' }));
+    expect(props.onBranchFilter).toHaveBeenLastCalledWith([]);
+    fireEvent.keyDown(within(panel).getByRole('textbox'), { key: 'Escape' });
+    expect(document.activeElement).toBe(button('Filter by branch'));
 
-    fireEvent.click(container.querySelector('button[aria-label="Toggle authors sidebar"]')!);
-    expect(onToggleAuthors).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Filter by author'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Kerem/ }));
+    expect(props.onAuthorFilter).toHaveBeenCalledWith(['a']);
+  });
 
-    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitemradio"]')).find((b) =>
-        b.textContent?.includes('On hover'),
-      )!,
-    );
-    expect(onLabelModeChange).toHaveBeenCalledWith('hover');
+  it('steps through matches and shows the position', () => {
+    const base = makeProps();
+    const search = { ...base.search, value: 'fix', matchCount: 66, activeIndex: 2 };
+    const { rerender } = render(<Toolbar {...base} search={search} />);
+    expect(document.querySelector('.search-count')?.textContent).toBe('3 of 66');
+    const input = screen.getByRole('textbox', { name: 'Search commits' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(vi.mocked(search.onStep).mock.calls).toEqual([[1], [-1]]);
+    fireEvent.click(button('Only matches'));
+    expect(search.onOnlyMatchesChange).toHaveBeenCalledWith(true);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(search.onChange).toHaveBeenCalledWith('');
 
-    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).find((b) =>
-        b.textContent?.includes('Show tags'),
-      )!,
-    );
-    expect(onToggleTags).toHaveBeenCalledTimes(1);
+    rerender(<Toolbar {...base} search={{ ...search, pending: true }} />);
+    expect(document.querySelector('.search-count')?.textContent).toBe('3 of 66+');
+    rerender(<Toolbar {...base} search={{ ...search, matchCount: 0, activeIndex: -1 }} />);
+    expect(document.querySelector('.search-count')?.textContent).toBe('No matches');
+    expect(button('Next match').disabled).toBe(true);
+  });
 
-    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitemcheckbox"]')).find((b) =>
-        b.textContent?.includes('Minimap'),
-      )!,
-    );
-    expect(onToggleMinimap).toHaveBeenCalledTimes(1);
+  it('counts only problems next to Health', () => {
+    const { rerender } = render(<Toolbar {...makeProps()} />);
+    expect(button('Health')).toBeTruthy();
+    rerender(<Toolbar {...makeProps({ problemCount: 3 })} />);
+    expect(button(/Health 3|Health3/)).toBeTruthy();
+  });
 
-    fireEvent.click(container.querySelector('button[aria-label="View options"]')!);
-    fireEvent.click(
-      Array.from(container.querySelectorAll('[role="menuitem"]')).find((b) => b.textContent?.includes('Full screen'))!,
-    );
-    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
-
-    onCloseFilters.mockClear();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onCloseFilters).toHaveBeenCalledTimes(1);
-
-    fireEvent.mouseDown(document.body);
-    expect(onCloseFilters).toHaveBeenCalledTimes(2);
+  it('moves through the overflow menu with the keyboard and offers undo', () => {
+    const props = makeProps({ working: makeWorking({ undoLabel: 'Undo merge of feature/x' }) });
+    render(<Toolbar {...props} />);
+    button('More').focus();
+    fireEvent.keyDown(button('More'), { key: 'ArrowDown' });
+    const menu = screen.getByRole('menu', { name: 'More' });
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    const focused = () => document.activeElement?.textContent;
+    expect(focused()).toBe('Undo merge of feature/x');
+    press('End');
+    expect(focused()).toBe('High Contrast');
+    press('ArrowDown');
+    expect(focused()).toBe('Undo merge of feature/x');
+    press('t');
+    expect(focused()).toBe('Tags');
+    press('t');
+    expect(focused()).toBe('Tokyo Night');
+    press('Home');
+    fireEvent.click(document.activeElement!);
+    expect(props.onAction).toHaveBeenCalledWith({ kind: 'undo' });
+    expect(menu.isConnected).toBe(false);
+    expect(document.activeElement).toBe(button('More'));
   });
 });
 
-describe('CommitDrawer', () => {
+describe('DetailsPanel', () => {
   const baseCommit = commit({
-    sha: '1111111111111111111111111111111111111111',
-    parents: ['2222222222222222222222222222222222222222', '3333333333333333333333333333333333333333'],
+    sha: SHA_1,
+    parents: [SHA_2, SHA_3],
     isMerge: true,
     refs: ['develop', 'origin/develop'],
+    subject: 'Fix login (#42)',
+    message: 'Fix login (#42)\n\nCloses #7 and not a#8 or path/#9.',
+  });
+  const commitContent = {
+    kind: 'commit' as const,
+    commit: baseCommit,
+    children: [commit({ sha: '4'.repeat(40), subject: 'child commit' })],
+    subjectOf: () => undefined,
+    isHead: true,
+    onGoTo: vi.fn(),
+    onCopySha: vi.fn(),
+    onOpenIssue: null,
+    onOpenWeb: null,
+  };
+  const makeProps = (overrides: Partial<DetailsPanelProps> = {}): DetailsPanelProps => ({
+    content: commitContent,
+    files: [],
+    filesError: null,
+    fileTree: false,
+    onFileTreeChange: vi.fn(),
+    focusToken: 0,
+    onClose: vi.fn(),
+    onOpenDiff: vi.fn(),
+    onOpenFile: vi.fn(),
+    onCopyPath: vi.fn(),
+    onFileMenu: vi.fn(),
+    ...overrides,
   });
 
-  it('renders a commit, parents, message and file rows with parent-to-commit diffs', () => {
-    const onSelectSha = vi.fn();
-    const onOpenDiff = vi.fn();
-    const onClose = vi.fn();
+  it('shows relatives and files, and opens the diff against the first parent', () => {
     const files = [
-      file({ path: 'src/a.ts', status: 'M', additions: 4, deletions: 2 }),
-      file({ path: 'src/renamed.ts', oldPath: 'src/old.ts', status: 'R', additions: 0, deletions: 0 }),
+      file({ path: 'src/a.ts', additions: 4, deletions: 2 }),
+      file({ path: 'src/new.ts', oldPath: 'src/old.ts', status: 'R', additions: 0, deletions: 0 }),
       file({ path: 'bin/blob.bin', status: 'A', additions: 0, deletions: 0, binary: true }),
       file({ path: 'src/gone.ts', status: 'D', additions: 0, deletions: 7 }),
     ];
-    const view = render(
-      <CommitDrawer
-        commit={baseCommit}
-        compare={null}
-        files={files}
-        loading={false}
-        onClose={onClose}
-        onSelectSha={onSelectSha}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
+    const props = makeProps({ files });
+    const { container } = render(<DetailsPanel {...props} />);
+    expect(container.querySelector('.details-files h3')?.textContent).toBe('4 changed files');
+    expect(container.textContent).toContain('was src/old.ts');
+    expect(container.textContent).toContain('binary');
 
-    expect(view.container.querySelector('.drawer')).not.toBeNull();
-    expect(view.container.querySelector('.drawer-title')?.textContent).toBe('commit subject');
-    expect(view.container.textContent).toContain('Kerem Acar');
-    expect(view.container.textContent).toContain('merge');
-    expect(view.container.querySelectorAll('.parent-chip')).toHaveLength(2);
+    const relatives = container.querySelectorAll('.relative');
+    expect(relatives).toHaveLength(3);
+    fireEvent.click(relatives[0]);
+    fireEvent.click(relatives[2]);
+    expect(commitContent.onGoTo.mock.calls).toEqual([[SHA_2], ['4'.repeat(40)]]);
 
-    fireEvent.click(view.container.querySelector('.parent-chip')!);
-    expect(onSelectSha).toHaveBeenCalledWith('2222222222222222222222222222222222222222');
+    const rows = container.querySelectorAll<HTMLElement>('.file-main');
+    fireEvent.click(rows[0]);
+    expect(props.onOpenDiff).toHaveBeenCalledWith(SHA_2, SHA_1, files[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open src/a.ts' }));
+    expect(props.onOpenFile).toHaveBeenCalledWith('src/a.ts');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy path of src/a.ts' }));
+    expect(props.onCopyPath).toHaveBeenCalledWith('src/a.ts');
+    expect(screen.queryByRole('button', { name: 'Open src/gone.ts' })).toBeNull();
 
-    fireEvent.click(view.container.querySelector('.file-row')!);
-    expect(onOpenDiff).toHaveBeenCalledWith(
-      '2222222222222222222222222222222222222222',
-      '1111111111111111111111111111111111111111',
-      'src/a.ts',
-      expect.stringContaining('src/a.ts'),
-      undefined,
-    );
-    expect(view.container.textContent).toContain('src/old.ts →');
-    expect(view.container.textContent).toContain('binary');
-    expect(view.container.textContent).toContain('+4');
-    expect(view.container.textContent).toContain('-2');
-    expect(view.container.querySelectorAll('.file-row')).toHaveLength(4);
-
-    fireEvent.click(view.container.querySelector('.drawer .icon-button')!);
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector('.drawer')).not.toBeNull();
+    rows[0].focus();
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(rows[1]);
+    fireEvent.keyDown(rows[1], { key: 'F10', shiftKey: true });
+    expect(vi.mocked(props.onFileMenu).mock.calls[0][0]).toBe(files[1]);
   });
 
-  it('uses the empty tree for a root commit and shows loading/empty states', () => {
-    const root = commit({ sha: '4444444444444444444444444444444444444444', parents: [] });
-    const onOpenDiff = vi.fn();
-    const { container, rerender } = render(
-      <CommitDrawer
-        commit={root}
-        compare={null}
-        files={[file({ path: 'src/a.ts' })]}
-        loading={false}
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
-
-    fireEvent.click(container.querySelector('.file-row')!);
-    expect(onOpenDiff).toHaveBeenCalledWith(
-      EMPTY_TREE,
-      '4444444444444444444444444444444444444444',
-      'src/a.ts',
-      expect.stringContaining(EMPTY_TREE.slice(0, 8)),
-      undefined,
-    );
-    expect(container.querySelector('.drawer-empty')).toBeNull();
-
-    rerender(
-      <CommitDrawer
-        commit={root}
-        compare={null}
-        files={[]}
-        loading
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
-    expect(container.textContent).toContain('Loading file changes…');
-
-    rerender(
-      <CommitDrawer
-        commit={root}
-        compare={null}
-        files={[]}
-        loading={false}
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
-    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes');
+  it('links issue numbers only when there is a web page to open', () => {
+    const onOpenIssue = vi.fn();
+    const { rerender } = render(<CommitDetails {...commitContent} />);
+    expect(screen.queryByRole('button', { name: '#42' })).toBeNull();
+    rerender(<CommitDetails {...commitContent} onOpenIssue={onOpenIssue} />);
+    fireEvent.click(screen.getByRole('button', { name: '#7' }));
+    expect(onOpenIssue).toHaveBeenCalledWith('7');
+    expect(screen.queryByRole('button', { name: '#8' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '#9' })).toBeNull();
+    expect(document.querySelector('.commit-message')?.textContent).toBe('Closes #7 and not a#8 or path/#9.');
   });
 
-  it('renders a compare-only drawer without commit metadata or parent chips', () => {
-    const onSelectSha = vi.fn();
-    const onOpenDiff = vi.fn();
-    const { container } = render(
-      <CommitDrawer
-        commit={null}
-        compare={{ a: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', b: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }}
-        files={null}
-        loading={false}
-        onClose={() => {}}
-        onSelectSha={onSelectSha}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
-
-    expect(container.querySelector('.drawer')?.getAttribute('aria-label')).toBe('Compare commits');
-    expect(container.querySelector('.drawer-title')?.textContent).toContain('→');
-    expect(container.textContent).toContain('base');
-    expect(container.textContent).toContain('aaaaaaaa');
-    expect(container.textContent).toContain('target');
-    expect(container.textContent).toContain('bbbbbbbb');
-    expect(container.querySelector('.parent-list')).toBeNull();
-    expect(container.querySelector('.commit-message')).toBeNull();
-    expect(container.querySelector('.drawer-empty')?.textContent).toBe('No file changes');
-    expect(container.querySelectorAll('.file-row')).toHaveLength(0);
-    expect(onSelectSha).not.toHaveBeenCalled();
-    expect(onOpenDiff).not.toHaveBeenCalled();
+  it('does not claim that nothing changed while files load', () => {
+    const { container, rerender } = render(<DetailsPanel {...makeProps({ files: null })} />);
+    expect(screen.getByRole('status', { name: 'Loading changed files' })).toBeTruthy();
+    expect(container.textContent).not.toContain('changed file');
+    rerender(<DetailsPanel {...makeProps({ files: [] })} />);
+    expect(container.textContent).toContain('No file changes');
+    rerender(<DetailsPanel {...makeProps({ files: null, filesError: 'Could not read diff' })} />);
+    expect(screen.getByRole('alert').textContent).toBe('Could not read diff');
   });
 
-  it('renders compare mode with A/B metadata and compare-side diffs', () => {
-    const onOpenDiff = vi.fn();
-    const { container } = render(
-      <CommitDrawer
-        commit={null}
-        compare={{ a: '1111111111111111111111111111111111111111', b: '2222222222222222222222222222222222222222' }}
-        files={[file({ path: 'src/compare.ts', status: 'A', additions: 9 })]}
-        loading={false}
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={onOpenDiff}
-      />,
-    );
-
-    expect(container.querySelector('.drawer')?.getAttribute('aria-label')).toBe('Compare commits');
-    expect(container.querySelector('.drawer-title')?.textContent).toBe('11111111 → 22222222');
-    expect(container.textContent).toContain('11111111');
-    expect(container.textContent).toContain('22222222');
-
-    fireEvent.click(container.querySelector('.file-row')!);
-    expect(onOpenDiff).toHaveBeenCalledWith(
-      '1111111111111111111111111111111111111111',
-      '2222222222222222222222222222222222222222',
-      'src/compare.ts',
-      expect.stringContaining('11111111 → 22222222'),
-      undefined,
-    );
+  it('compares a root commit with the empty tree', () => {
+    const props = makeProps({
+      content: { ...commitContent, commit: commit({ sha: SHA_3, parents: [] }) },
+      files: [file({})],
+    });
+    const { container } = render(<DetailsPanel {...props} />);
+    fireEvent.click(container.querySelector('.file-main')!);
+    expect(props.onOpenDiff).toHaveBeenCalledWith(EMPTY_TREE, SHA_3, props.files![0]);
   });
 
-  it('returns null when both commit and compare are absent', () => {
-    const { container } = render(
-      <CommitDrawer
-        commit={null}
-        compare={null}
-        files={[]}
-        loading={false}
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={() => {}}
-      />,
-    );
-    expect(container.querySelector('.drawer')).toBeNull();
+  it('swaps the two sides of a comparison', () => {
+    const onSwap = vi.fn();
+    const content = { kind: 'compare' as const, a: SHA_1, b: SHA_2, subjectOf: () => 'subject', onSwap };
+    const props = makeProps({ content, files: [file({})] });
+    const { container } = render(<DetailsPanel {...props} />);
+    expect(container.querySelector('.details-meta')?.textContent).toBe('From11111111 subjectTo22222222 subject');
+    fireEvent.click(container.querySelector('.file-main')!);
+    expect(props.onOpenDiff).toHaveBeenCalledWith(SHA_1, SHA_2, props.files![0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Swap' }));
+    expect(onSwap).toHaveBeenCalledTimes(1);
   });
 
-  it('copies the commit SHA inline and renders an error state when loading fails', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    const { container } = render(
-      <CommitDrawer
-        commit={baseCommit}
-        compare={null}
-        files={null}
-        loading={false}
-        error="Could not read diff"
-        onClose={() => {}}
-        onSelectSha={() => {}}
-        onOpenDiff={() => {}}
-      />,
-    );
+  it('groups files into a tree and joins single folders', () => {
+    const files = ['src/app/main.ts', 'src/app/deep/one.ts', 'README.md'].map((path) => file({ path }));
+    const label = (row: ReturnType<typeof treeRows>[number]) =>
+      'folder' in row ? `${row.folder.depth}:${row.folder.label}/` : `${row.depth}:${row.label}`;
+    expect(treeRows(files, new Set()).map(label)).toEqual([
+      '0:src/app/',
+      '1:deep/',
+      '2:one.ts',
+      '1:main.ts',
+      '0:README.md',
+    ]);
+    expect(treeRows(files, new Set(['src/app'])).map(label)).toEqual(['0:src/app/', '0:README.md']);
+  });
 
-    expect(container.querySelector('.drawer-error')?.textContent).toBe('Could not read diff');
-    const copyChip = container.querySelector('.sha-chip') as HTMLButtonElement;
-    fireEvent.click(copyChip);
-    expect(writeText).toHaveBeenCalledWith(baseCommit.sha);
+  it('lists the working copy by state and says when the list is shortened', () => {
+    const onOpenChange = vi.fn();
+    const onStash = vi.fn();
+    const onStashMenu = vi.fn();
+    const working = makeWorking({
+      counts: { staged: 1, unstaged: 40, untracked: 0, conflicted: 0 },
+      files: [
+        { path: 'a.ts', state: 'staged' },
+        { path: 'src/b.ts', state: 'unstaged' },
+      ],
+      stashes: [{ sha: SHA_3, index: 0, message: 'WIP', baseSha: SHA_1, date: Date.now() }],
+    });
+    const content = {
+      kind: 'working' as const,
+      working,
+      onOpenChange,
+      onStash,
+      onOpenScm: vi.fn(),
+      onStashMenu,
+      onOpenWorktree: vi.fn(),
+      onRemoveWorktree: vi.fn(),
+    };
+    render(<DetailsPanel {...makeProps({ content })} />);
+    const unstaged = screen.getByRole('region', { name: 'Not staged' });
+    expect(unstaged.textContent).toContain('39 more files in Source Control');
+    fireEvent.click(within(unstaged).getByRole('button'));
+    expect(onOpenChange).toHaveBeenCalledWith(working.files[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Stash changes…' }));
+    expect(onStash).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(screen.getByRole('region', { name: 'Stashes' })).getByRole('button'));
+    expect(onStashMenu.mock.calls[0][0]).toBe(working.stashes[0]);
+  });
+});
+
+describe('menus', () => {
+  const makeContext = (overrides: Partial<MenuContext> = {}): MenuContext => ({
+    currentBranch: 'main',
+    headSha: SHA_1,
+    working: makeWorking({ webUrl: 'https://example.com/r' }),
+    forecasts: {},
+    markedSha: null,
+    inHead: () => false,
+    post: vi.fn(),
+    act: vi.fn(),
+    copy: vi.fn(),
+    openDetails: vi.fn(),
+    openWorking: vi.fn(),
+    compare: vi.fn(),
+    mark: vi.fn(),
+    ...overrides,
+  });
+  const item = (entries: MenuEntry[], label: string | RegExp): MenuItem => {
+    const found = entries.find(
+      (entry): entry is MenuItem =>
+        entry !== 'separator' && (typeof label === 'string' ? entry.label === label : label.test(entry.label)),
+    );
+    if (!found) throw new Error(`No menu item ${label}`);
+    return found;
+  };
+  const target = commit({ sha: SHA_2, refs: ['feature/x'], refKinds: { 'feature/x': 'local' } });
+  const ref = (kind: RefTarget['kind'], name: string, sha = SHA_2): RefTarget => ({ kind, name, sha });
+
+  it('names the real target of every commit action', () => {
+    const ctx = makeContext();
+    const entries = commitMenu(target, ctx);
+    const run = (label: string | RegExp) => {
+      const entry = item(entries, label);
+      expect(entry.disabled).toBeUndefined();
+      entry.run();
+      return vi.mocked(ctx.act).mock.lastCall?.[0];
+    };
+    expect(run('Checkout 22222222')).toEqual({ kind: 'checkoutCommit', sha: SHA_2 });
+    expect(run('Create branch at 22222222…')).toEqual({ kind: 'createBranch', sha: SHA_2 });
+    expect(run('Create tag at 22222222…')).toEqual({ kind: 'createTag', sha: SHA_2 });
+    expect(run('Create worktree at 22222222…')).toEqual({ kind: 'addWorktree', sha: SHA_2 });
+    expect(run('Cherry-pick 22222222 onto main')).toEqual({ kind: 'cherryPick', shas: [SHA_2] });
+    expect(run('Revert 22222222')).toEqual({ kind: 'revert', sha: SHA_2 });
+    expect(run('Reset main to 22222222…')).toEqual({ kind: 'reset', sha: SHA_2 });
+    expect(run('Rebase main onto feature/x')).toEqual({ kind: 'rebaseOnto', ref: ref('local', 'feature/x') });
+    item(entries, 'Compare with HEAD').run();
+    expect(ctx.compare).toHaveBeenCalledWith(SHA_2, SHA_1);
+    item(entries, 'Open on web').run();
+    expect(ctx.post).toHaveBeenCalledWith({ type: 'openWeb', page: 'commit', value: SHA_2 });
+  });
+
+  it('explains why commit actions are not possible', () => {
+    const reason = (label: string | RegExp, overrides: Partial<MenuContext>, of = target) =>
+      item(commitMenu(of, makeContext(overrides)), label).disabled;
+    expect(reason(/^Cherry-pick/, { inHead: () => true })).toBe('main already contains this commit');
+    expect(reason(/^Revert/, { working: makeWorking({ operation: { kind: 'rebase' } }) })).toBe(
+      'Finish or abort the rebase first',
+    );
+    expect(reason(/^Reset/, { headSha: SHA_2 })).toBe('main is already here');
+    expect(reason('Compare with HEAD', { headSha: null })).toBe('There is no HEAD commit');
+    expect(reason(/^Rebase/, { currentBranch: null })).toBe('Check out a branch first');
+    expect(reason(/^Rebase/, {}, commit({ sha: SHA_2 }))).toBe('No other branch or tag points to this commit');
+    expect(reason('Open on web', { working: makeWorking() })).toBe('No web page is known for the remote');
+  });
+
+  it('compares with the marked commit', () => {
+    const ctx = makeContext({ markedSha: SHA_3 });
+    item(commitMenu(target, ctx), 'Compare with 33333333').run();
+    expect(ctx.compare).toHaveBeenCalledWith(SHA_3, SHA_2);
+    item(commitMenu(target, makeContext({ markedSha: SHA_2 })), 'Remove compare mark');
+  });
+
+  it('shows the conflict forecast next to merge', () => {
+    const forecasts = {
+      'feature/x': { status: 'conflict' as const, files: ['a.ts', 'b.ts'] },
+      calm: { status: 'clean' as const, files: [] },
+    };
+    const ctx = makeContext({ forecasts });
+    const merge = item(refMenu(ref('local', 'feature/x'), ctx), 'Merge feature/x into main');
+    expect(merge.note).toBe('Conflicts in 2 files');
+    expect(merge.title).toContain('a.ts');
+    expect(item(refMenu(ref('local', 'calm'), ctx), /^Merge/).note).toBe('No conflicts expected');
+    expect(item(refMenu(ref('local', 'other'), ctx), /^Merge/).note).toBeUndefined();
+  });
+
+  it('protects the current branch and branches used by other worktrees', () => {
+    const current = refMenu(ref('local', 'main', SHA_1), makeContext());
+    for (const label of ['Checkout main', 'Merge main into main', 'Rebase main onto main', 'Delete main…']) {
+      expect(item(current, label).disabled).toBe('This is the current branch');
+    }
+    const worktrees = [{ path: '/w', branch: 'feature/x', sha: SHA_2, current: false, main: false }];
+    const ctx = makeContext({ working: makeWorking({ worktrees }) });
+    const used = refMenu(ref('local', 'feature/x'), ctx);
+    expect(item(used, 'Checkout feature/x').disabled).toBe('Checked out in /w');
+    expect(item(used, 'Delete feature/x…')).toMatchObject({ danger: true, disabled: 'Checked out in /w' });
+    item(used, 'Open its worktree').run();
+    expect(ctx.act).toHaveBeenCalledWith({ kind: 'openWorktree', path: '/w' });
+  });
+
+  it('has separate menus for remote branches, tags, stashes and the working copy', () => {
+    const ctx = makeContext({ working: makeWorking({ remotes: ['origin', 'team/fork'], webUrl: 'https://x/y' }) });
+    const remote = refMenu(ref('remote', 'team/fork/feature/x'), ctx);
+    item(remote, 'Delete feature/x on team/fork…').run();
+    expect(ctx.act).toHaveBeenLastCalledWith({
+      kind: 'deleteRemoteBranch',
+      ref: ref('remote', 'team/fork/feature/x'),
+    });
+    item(remote, 'Create pull request').run();
+    expect(ctx.post).toHaveBeenLastCalledWith({ type: 'openWeb', page: 'pullRequest', value: 'feature/x' });
+
+    item(refMenu(ref('tag', 'v1'), ctx), 'Push v1').run();
+    expect(ctx.act).toHaveBeenLastCalledWith({ kind: 'pushTag', ref: ref('tag', 'v1') });
+    const offline = makeContext({ working: makeWorking({ remotes: [] }) });
+    expect(item(refMenu(ref('tag', 'v1'), offline), 'Push v1').disabled).toBe('This repository has no remote');
+
+    const stash = { sha: SHA_3, index: 0, message: 'WIP', baseSha: SHA_1, date: 0 };
+    item(stashMenu(stash, ctx), /^Pop/).run();
+    expect(ctx.act).toHaveBeenLastCalledWith({ kind: 'stashPop', sha: SHA_3 });
+    expect(item(stashMenu(stash, ctx), 'Drop stash…').danger).toBe(true);
+    expect(item(workingMenu(ctx), 'Stash changes…').disabled).toBe('There are no changes to stash');
   });
 });
 
 describe('ContextMenu', () => {
-  const baseCommit = commit({
-    sha: '1111111111111111111111111111111111111111',
-    parents: ['2222222222222222222222222222222222222222'],
-    refs: ['feature/x'],
-  });
-
-  const renderMenu = (overrides: Partial<Parameters<typeof ContextMenu>[0]> = {}) => {
-    const props = {
-      x: 100,
-      y: 100,
-      commit: baseCommit,
-      targetRef: 'feature/x',
-      currentBranch: 'main',
-      onClose: vi.fn(),
-      onAction: vi.fn(),
-      ...overrides,
-    };
-    const view = render(<ContextMenu {...props} />);
-    return { ...props, ...view };
+  const makeEntries = () => {
+    const run = { alpha: vi.fn(), blocked: vi.fn(), beta: vi.fn() };
+    const entries: MenuEntry[] = [
+      { label: 'Alpha', run: run.alpha },
+      { label: 'Blocked', disabled: 'Not now', run: run.blocked },
+      'separator',
+      { label: 'Beta', run: run.beta },
+    ];
+    return { run, entries };
   };
 
-  it('runs actions and closes, and disables merge for the current branch', () => {
-    const { onAction, onClose, container } = renderMenu();
-
-    fireEvent.click(
-      Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Copy SHA')!,
-    );
-    expect(onAction).toHaveBeenCalledWith('copySha');
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(
-      Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Copy message')!,
-    );
-    expect(onAction).toHaveBeenLastCalledWith('copyMessage');
-
-    fireEvent.click(
-      Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Cherry-pick onto current',
-      )!,
-    );
-    expect(onAction).toHaveBeenLastCalledWith('cherryPick');
-
-    const merge = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Merge into current',
-    ) as HTMLButtonElement;
-    expect(merge.disabled).toBe(false);
-    fireEvent.click(merge!);
-    expect(onAction).toHaveBeenLastCalledWith('merge');
-
-    const disabled = renderMenu({ currentBranch: 'feature/x' });
-    const disabledMerge = Array.from(disabled.container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Merge into current',
-    ) as HTMLButtonElement;
-    expect(disabledMerge.disabled).toBe(true);
-  });
-
-  it('disables compare when commit is already HEAD and clamps the menu to the viewport', () => {
-    const headCommit = commit({
-      sha: '3333333333333333333333333333333333333333',
-      parents: [],
-      isMerge: true,
-    });
-    const { container } = renderMenu({ commit: headCommit, headSha: headCommit.sha, x: 900, y: 700 });
-
-    const compare = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Compare with HEAD',
-    ) as HTMLButtonElement;
-    expect(compare.disabled).toBe(true);
-
-    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('left: 772px');
-    expect(container.querySelector('.context-menu')?.getAttribute('style')).toContain('top: 468px');
-
-    const enabledRoot = renderMenu({ commit: headCommit, headSha: '4444444444444444444444444444444444444444' });
-    const enabledCompare = Array.from(enabledRoot.container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Compare with HEAD',
-    ) as HTMLButtonElement;
-    expect(enabledCompare.disabled).toBe(false);
-  });
-
-  it('supports keyboard navigation, disables merge/cherry-pick on detached HEAD and closes on outside click', () => {
+  it('moves with the keyboard, keeps disabled items readable and returns focus', () => {
+    const { entries, run } = makeEntries();
     const onClose = vi.fn();
-    const { container } = renderMenu({ currentBranch: null, onClose });
-
-    const merge = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === 'Merge into current',
-    ) as HTMLButtonElement;
-    const cherryPick = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === 'Cherry-pick onto current',
-    ) as HTMLButtonElement;
-    expect(merge.disabled).toBe(true);
-    expect(cherryPick.disabled).toBe(true);
-
-    const enabled = Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'));
-    expect(document.activeElement).toBe(enabled[0]);
-
-    fireEvent.keyDown(window, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(enabled[1]);
-
-    fireEvent.keyDown(window, { key: 'End' });
-    expect(document.activeElement).toBe(enabled[enabled.length - 1]);
-
-    fireEvent.keyDown(window, { key: 'Home' });
-    expect(document.activeElement).toBe(enabled[0]);
-
-    fireEvent.keyDown(window, { key: 'ArrowUp' });
-    expect(document.activeElement).toBe(enabled[enabled.length - 1]);
-
-    fireEvent.keyDown(window, { key: 'Escape' });
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const view = render(<ContextMenu x={10} y={10} title="t" entries={entries} onClose={onClose} />);
+    const items = screen.getAllByRole('menuitem');
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    expect(document.activeElement).toBe(items[0]);
+    press('ArrowDown');
+    expect(document.activeElement).toBe(items[1]);
+    expect(items[1].title).toBe('Not now');
+    fireEvent.click(items[1]);
+    expect(run.blocked).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    press('End');
+    expect(document.activeElement).toBe(items[2]);
+    press('a');
+    expect(document.activeElement).toBe(items[0]);
+    press('ArrowUp');
+    expect(document.activeElement).toBe(items[2]);
+    press('Escape');
     expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
 
+  it('is measured before it is kept on screen, and closes on an outside press', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(420);
+    const onClose = vi.fn();
+    render(<ContextMenu x={5000} y={5000} title="t" entries={makeEntries().entries} onClose={onClose} />);
+    const menu = screen.getByRole('menu');
+    expect(menu.style.left).toBe(`${window.innerWidth - 308}px`);
+    expect(menu.style.top).toBe(`${window.innerHeight - 428}px`);
+    fireEvent.mouseDown(menu);
+    expect(onClose).not.toHaveBeenCalled();
     fireEvent.mouseDown(document.body);
-    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
   });
 });
 
-describe('Tooltip', () => {
-  it('returns null without a commit', () => {
-    const { container } = render(<Tooltip commit={null} x={10} y={10} />);
-    expect(container.querySelector('.tooltip')).toBeNull();
-  });
-
-  it('renders sha, merge/ref tags, author, dates, parents and a truncated message', () => {
-    const longMessage = 'x'.repeat(300);
-    const commitWithRefs = commit({
-      sha: '1111111111111111111111111111111111111111',
-      parents: ['2222222222222222222222222222222222222222', '3333333333333333333333333333333333333333'],
-      isMerge: true,
-      refs: ['develop', 'origin/develop', 'v1.0.0'],
-      subject: 'feat: rich tooltip',
-      message: `feat: rich tooltip\n\n${longMessage}`,
-      date: 1_700_000_000_000,
-    });
-
-    const { container } = render(<Tooltip commit={commitWithRefs} x={2000} y={2000} />);
-    const tooltip = container.querySelector('.tooltip') as HTMLElement;
-
-    expect(tooltip.querySelector('.tooltip-sha')?.textContent).toBe('11111111');
-    expect(tooltip.textContent).toContain('merge');
-    expect(tooltip.textContent).toContain('develop');
-    expect(tooltip.textContent).toContain('origin/develop');
-    expect(tooltip.textContent).toContain('+1');
-    expect(tooltip.textContent).toContain('feat: rich tooltip');
-    expect(tooltip.textContent).toContain('Kerem Acar');
-    expect(tooltip.textContent).toContain('2 parents');
-    expect(tooltip.querySelector('.tooltip-message')?.textContent?.endsWith('…')).toBe(true);
-    expect(tooltip.style.left).toBe(`${window.innerWidth - 336}px`);
-    expect(tooltip.style.top).toBe(`${window.innerHeight - 240}px`);
-  });
-
-  it('omits the message block when the message is just the subject', () => {
-    const { container } = render(
-      <Tooltip commit={commit({ subject: 'same subject', message: 'same subject' })} x={10} y={10} />,
+describe('OperationBanner', () => {
+  it('offers a way out of conflicts that no operation owns', () => {
+    const onAction = vi.fn();
+    const counts = { staged: 0, unstaged: 0, untracked: 0, conflicted: 1 };
+    const headSha = 'a'.repeat(40);
+    render(
+      <OperationBanner working={makeWorking({ counts })} headSha={headSha} onAction={onAction} onShowFiles={vi.fn()} />,
     );
-    expect(container.querySelector('.tooltip-message')).toBeNull();
-    expect(container.querySelector('.tooltip')?.getAttribute('style')).toContain('left: 26px');
+    expect(screen.getByRole('button', { name: '1 conflicted file' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset…' }));
+    expect(onAction).toHaveBeenCalledWith({ kind: 'reset', sha: headSha });
   });
 
-  it('omits parent count for normal single-parent commits and omits message equal to subject', () => {
-    const subject = 'only one parent';
-    const { container } = render(
-      <Tooltip
-        commit={commit({ parents: ['2222222222222222222222222222222222222222'], subject, message: subject })}
-        x={10}
-        y={10}
-      />,
+  it('is hidden without an operation and offers only valid steps', () => {
+    const onAction = vi.fn();
+    const onShowFiles = vi.fn();
+    const props = { onAction, onShowFiles, headSha: 'a'.repeat(40) };
+    const { container, rerender } = render(<OperationBanner {...props} working={makeWorking()} />);
+    expect(container.textContent).toBe('');
+
+    const conflicted = { staged: 0, unstaged: 0, untracked: 0, conflicted: 2 };
+    rerender(
+      <OperationBanner {...props} working={makeWorking({ operation: { kind: 'merge' }, counts: conflicted })} />,
     );
-    expect(container.querySelector('.tooltip')?.textContent).not.toContain('1 parent');
-    expect(container.querySelector('.tooltip-message')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2 conflicted files' }));
+    expect(onShowFiles).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Abort' }));
+    expect(onAction).toHaveBeenLastCalledWith({ kind: 'abortOperation' });
+
+    rerender(<OperationBanner {...props} working={makeWorking({ operation: { kind: 'rebase', progress: '2/5' } })} />);
+    expect(container.textContent).toContain('Rebase in progress 2/5');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(onAction).toHaveBeenLastCalledWith({ kind: 'continueOperation' });
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(onAction).toHaveBeenLastCalledWith({ kind: 'skipOperation' });
+  });
+});
+
+describe('Splitter', () => {
+  it('moves with the pointer and the arrow keys, and resets on double-click', () => {
+    const onMove = vi.fn();
+    const onReset = vi.fn();
+    render(<Splitter label="Resize" direction="row" value={45} onMove={onMove} onReset={onReset} />);
+    const handle = screen.getByRole('separator', { name: 'Resize' });
+    fireEvent.pointerMove(handle, { clientY: 10 });
+    expect(onMove).not.toHaveBeenCalled();
+    fireEvent.pointerDown(handle, { button: 0, clientY: 100 });
+    fireEvent.pointerMove(handle, { clientY: 130 });
+    fireEvent.pointerMove(handle, { clientY: 120 });
+    fireEvent.pointerUp(handle);
+    fireEvent.pointerMove(handle, { clientY: 300 });
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(onMove.mock.calls).toEqual([[30], [-10], [-16]]);
+    fireEvent.dblClick(handle);
+    expect(onReset).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,7 @@
 {
   "name": "git-network-live",
   "displayName": "Git Network Live",
-  "description": "Real-time, multi-author swimlane network graph, repository health analyzer, CLI, and read-only MCP server for any local Git repository.",
+  "description": "Git graph that shows which branches will conflict before you merge. With undo, branch cleanup, a CLI and a read-only MCP server.",
   "version": "1.6.3",
   "license": "MIT",
   "publisher": "tuncaycelikkanat",
@@ -22,7 +22,8 @@
     "git",
     "network",
     "graph",
-    "swimlane",
+    "git graph",
+    "merge conflicts",
     "history",
     "mcp",
     "cli",
@@ -116,9 +117,9 @@
         },
         "gitNetworkLive.autoFetchIntervalSeconds": {
           "type": "number",
-          "default": 120,
+          "default": 0,
           "minimum": 0,
-          "description": "Automatic git fetch interval in seconds. 0 disables automatic fetching."
+          "description": "Run git fetch --all --prune --tags on this interval (seconds) while the graph is open. 0 (the default) turns it off."
         },
         "gitNetworkLive.showRemoteRefs": {
           "type": "boolean",
@@ -132,7 +133,7 @@
         },
         "gitNetworkLive.autoOpen": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Open the network graph automatically when the workspace contains a Git repository."
         },
         "gitNetworkLive.theme": {
@@ -193,7 +194,8 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "package": "npm run build && npx @vscode/vsce package --no-dependencies"
+    "package": "npm run build && npx @vscode/vsce package --no-dependencies",
+    "test:e2e": "npm run build && node test/e2e/run.mjs && node test/e2e/ui.mjs"
   },
   "dependencies": {
     "preact": "^10.25.4"
@@ -206,6 +208,7 @@
     "@types/node": "^22.10.2",
     "@types/vscode": "^1.85.0",
     "@vitest/coverage-v8": "^3.2.7",
+    "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^3.2.0",
     "esbuild": "^0.25.0",
     "eslint": "^9.17.0",

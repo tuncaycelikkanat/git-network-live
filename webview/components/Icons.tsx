@@ -55,25 +55,6 @@ export function RefreshIcon({ size = 14, className }: IconProps) {
   );
 }
 
-export function ArrowRightEndIcon({ size = 14, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M2.5 8h8.5M8 4.5L11.5 8 8 11.5M13.5 3v10" />
-    </svg>
-  );
-}
-
-export function SlidersIcon({ size = 14, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-      <circle cx="5.5" cy="4" r="1.25" fill="var(--panel)" />
-      <circle cx="10.5" cy="8" r="1.25" fill="var(--panel)" />
-      <circle cx="7" cy="12" r="1.25" fill="var(--panel)" />
-    </svg>
-  );
-}
-
 export function MoreIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)} fill="currentColor" stroke="none">
@@ -118,31 +99,6 @@ export function TagIcon({ size = 13, className }: IconProps) {
   );
 }
 
-export function SidebarIcon({ size = 14, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-      <path d="M6 2.5v11" />
-    </svg>
-  );
-}
-
-export function ExpandIcon({ size = 14, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5L9 7M2.5 13.5L7 9" />
-    </svg>
-  );
-}
-
-export function CollapseIcon({ size = 14, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5L13.5 2.5M6.5 9.5L2.5 13.5" />
-    </svg>
-  );
-}
-
 export function MinusIcon({ size = 12, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
@@ -159,22 +115,6 @@ export function PlusIcon({ size = 12, className }: IconProps) {
   );
 }
 
-export function DownloadIcon({ size = 13, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M8 2.5v7.5M5 7l3 3 3-3M2.5 12.5h11" />
-    </svg>
-  );
-}
-
-export function MapIcon({ size = 13, className }: IconProps) {
-  return (
-    <svg {...svgProps(size, className)}>
-      <path d="M2 3.5l4 1.5 4-1.5 4 1.5v7.5l-4-1.5-4 1.5-4-1.5V3.5zM6 5v7.5M10 3.5V11" />
-    </svg>
-  );
-}
-
 export function AlertIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
@@ -185,13 +125,122 @@ export function AlertIcon({ size = 14, className }: IconProps) {
   );
 }
 
-export function PaletteIcon({ size = 14, className }: IconProps) {
+export function ArrowUpIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
-      <path d="M8 2a6 6 0 1 0 0 12h1.2a1.3 1.3 0 0 0 1.2-1.8 1.2 1.2 0 0 1 1.1-1.7H13a1 1 0 0 0 1-1A6 6 0 0 0 8 2z" />
-      <circle cx="5.2" cy="7.2" r="0.7" fill="currentColor" stroke="none" />
-      <circle cx="7.4" cy="4.8" r="0.7" fill="currentColor" stroke="none" />
-      <circle cx="10.4" cy="5.6" r="0.7" fill="currentColor" stroke="none" />
+      <path d="M8 13V3.5M4 7l4-4 4 4" />
+    </svg>
+  );
+}
+
+export function ArrowDownIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M8 3v9.5M4 9l4 4 4-4" />
+    </svg>
+  );
+}
+
+export function ChevronUpIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 10l4-4 4 4" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M6 4l4 4-4 4" />
+    </svg>
+  );
+}
+
+export function RepoIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 2.5h8.5v11H4.8A1.3 1.3 0 0 1 3.5 12.2V3a.5.5 0 0 1 .5-.5zM3.5 12.2c0-.7.6-1.2 1.3-1.2h7.7M6 5h4" />
+    </svg>
+  );
+}
+
+export function PersonIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M8 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 8 8zM3 13.5c.4-2.3 2.4-3.6 5-3.6s4.6 1.3 5 3.6" />
+    </svg>
+  );
+}
+
+export function CalendarIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M2.5 4.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM2.5 7h11M5.5 2v3M10.5 2v3" />
+    </svg>
+  );
+}
+
+export function ListIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01" />
+    </svg>
+  );
+}
+
+export function SplitIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1zM2.5 8h11" />
+    </svg>
+  );
+}
+
+export function NetworkIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M2 11.5h12M4.5 11.5c2 0 2-7 4-7H14M4 11.5h.01M9 4.5h.01M11.5 11.5h.01" />
+    </svg>
+  );
+}
+
+export function SwapIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13" />
+    </svg>
+  );
+}
+
+export function FileIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3" />
+    </svg>
+  );
+}
+
+export function TreeIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M3 2.5v9.5h4M3 6.5h4M9.5 6.5h4M9.5 12h4" />
+    </svg>
+  );
+}
+
+export function PulseIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M1.5 8.5h3l2-5 3 9 2-4h3" />
     </svg>
   );
 }

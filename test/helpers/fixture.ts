@@ -1,4 +1,4 @@
-import type { Commit, ExtensionSettings, FileChange, RepoData } from '../../src/types';
+import type { Commit, ExtensionSettings, FileChange, RepoData, WorkingState } from '../../src/types';
 
 let sequence = 0;
 
@@ -188,6 +188,25 @@ export const config: ExtensionSettings = {
   authorColors: {},
   authorAliases: {},
 };
+
+export function makeWorking(overrides: Partial<WorkingState> = {}): WorkingState {
+  return {
+    branch: 'develop',
+    upstream: 'origin/develop',
+    ahead: 0,
+    behind: 0,
+    counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 },
+    files: [],
+    operation: { kind: 'none' },
+    stashes: [],
+    worktrees: [],
+    remotes: ['origin'],
+    webUrl: null,
+    undoLabel: null,
+    undoId: null,
+    ...overrides,
+  };
+}
 
 export function makeRepoData(
   commits: Commit[],
