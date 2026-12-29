@@ -937,13 +937,13 @@ function routeEdge(
   return [x1 + 4, y1, x1 + 4, y, x, y, x, y2];
 }
 
-function roundedPath(points: number[]): string {
+export function roundedPath(points: number[], radius = 6): string {
   const parts = [`M ${points[0]} ${points[1]}`];
   for (let i = 2; i < points.length - 2; i += 2) {
     const [ax, ay, bx, by, cx, cy] = points.slice(i - 2, i + 4);
     const before = Math.hypot(bx - ax, by - ay);
     const after = Math.hypot(cx - bx, cy - by);
-    const r = Math.min(6, before / 2, after / 2);
+    const r = Math.min(radius, before / 2, after / 2);
     if (r === 0) continue;
     parts.push(
       `L ${bx - ((bx - ax) / before) * r} ${by - ((by - ay) / before) * r}`,
@@ -1193,6 +1193,10 @@ export interface LabelOptions {
   forecasts?: Record<string, { status: string; files: string[] }>;
   /** Text width in pixels at the 11px label size. */
   measure?: (text: string) => number;
+  /** Half the height of a commit, when the style draws it taller than a dot. */
+  halfHeight?: number;
+  /** Never put labels beside a commit, because the style draws something there. */
+  above?: boolean;
 }
 
 /** Slightly generous, so that text never spills out of its label. */
@@ -1228,7 +1232,7 @@ export function fitText(text: string, room: number, measure = estimateTextWidth,
 const CHIP_GAP = 4;
 const MAX_CHIP_TEXT = 190;
 
-function chipsFor(node: LayoutNode, options: LabelOptions, measure: (text: string) => number): RefChip[] {
+export function chipsFor(node: LayoutNode, options: LabelOptions, measure: (text: string) => number): RefChip[] {
   const isHead = node.sha === options.headSha;
   const chips = node.refs
     .filter((ref) => options.showTags !== false || node.refKinds?.[ref] !== 'tag')
@@ -1335,6 +1339,7 @@ export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefL
     // A shade under half a rail, so that names on neighbouring rails do not count as touching.
     const halfHeight = labelHeight(k) / 2 - 0.1;
 
+    const tall = Math.max(radius, options.halfHeight ?? 0);
     let placed: Box | null = null;
     let shown = 0;
     const attempt = (count: number, x: number, y: number, room: number) => {
@@ -1347,14 +1352,14 @@ export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefL
       return true;
     };
     for (let count = Math.min(3, chips.length); count > 0 && !placed; count -= 1) {
-      if (attempt(count, besideX, cy, beside)) break;
+      if ((overview || !options.above) && attempt(count, besideX, cy, beside)) break;
       if (overview) continue;
-      const above = cy - radius - 3 - halfHeight;
+      const above = cy - tall - 3 - halfHeight;
       if (attempt(count, cx - radius, above, Infinity)) break;
       attempt(count, cx + radius - total(count), above, Infinity);
     }
     if (!placed && chips[0].current) {
-      const y = overview ? cy : cy - radius - 3 - halfHeight;
+      const y = overview ? cy : cy - tall - 3 - halfHeight;
       placed = { x0: besideX, x1: besideX + total(1), y0: y - halfHeight, y1: y + halfHeight };
       shown = 1;
     }
@@ -1410,6 +1415,8 @@ export function placeRailNames(
   labels: RefLabel[],
   view: { k: number; left: number; right: number },
   measure: (text: string) => number = estimateTextWidth,
+  /** Half the height of a commit, when the style draws it taller than a dot. */
+  nodeHalfHeight = 0,
 ): RailName[] {
   const { k, left, right } = view;
   const ky = verticalScale(k);
@@ -1431,7 +1438,7 @@ export function placeRailNames(
     if (tipLabelled && (!held || tipX - x < 260)) continue;
     const text = fitText(segment.label, 150, measure, true);
     const width = Math.ceil(measure(text) + 14);
-    const y = segment.y * ky - (onRail ? 0 : radius + 3 + labelHeight(k) / 2);
+    const y = segment.y * ky - (onRail ? 0 : Math.max(radius, nodeHalfHeight) + 3 + labelHeight(k) / 2);
     for (const box of taken) {
       if (Math.abs((box.y0 + box.y1) / 2 - y) < labelHeight(k) - 0.2 && box.x0 < x + width + 4 && x < box.x1 + 4)
         x = box.x1 + 6;

@@ -44,7 +44,7 @@ describe('buildSvg', () => {
       refs: ['main'],
     });
 
-    const svg = buildSvg(layout([child, parent]));
+    const svg = buildSvg(layout([child, parent]), { graphStyle: 'rings' });
 
     expect(svg.startsWith('<svg')).toBe(true);
     expect(svg).toContain('width="');

@@ -778,6 +778,12 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect(repositories.repos).toHaveLength(1);
 
     const handler = mocks.messageHandlers[0];
+    const { headSha } = (await waitForPosted((message) => message.type === 'init')).data;
+    await handler({ type: 'requestSizes', shas: [headSha] });
+    expect((await waitForPosted((message) => message.type === 'commitSizes')).sizes[headSha]).toBeGreaterThan(0);
+    // An answer always comes, or the graph would wait for it forever.
+    await handler({ type: 'requestSizes', shas: ['f'.repeat(40)] });
+    await waitForPosted((message) => message.type === 'commitSizes' && Object.keys(message.sizes).length === 0);
     await handler({ type: 'requestForecast' });
     const forecast = await waitForPosted((message) => message.type === 'forecast');
     expect(forecast.base).toBe('main');

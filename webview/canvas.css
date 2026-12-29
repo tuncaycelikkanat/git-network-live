@@ -96,6 +96,10 @@
 .canvas-world {
   position: absolute;
   inset: 0;
+}
+
+/* A layer of its own makes dragging cheap but softens text, so it only exists during the drag. */
+.is-dragging .canvas-world {
   will-change: transform;
 }
 
@@ -160,36 +164,16 @@
 }
 
 .canvas-node text {
-  fill: var(--fg-strong);
-  font-weight: 600;
-  text-anchor: middle;
-  dominant-baseline: central;
   pointer-events: none;
+  user-select: none;
 }
 
-.canvas-node .is-face {
+.canvas-base {
   fill: var(--bg);
 }
 
-.canvas-node.is-head .is-face {
-  fill: var(--fg-strong);
-}
-
-.canvas-node.is-head text {
-  fill: var(--bg);
-}
-
-.canvas-node.is-dim .is-face {
-  stroke-opacity: 0.35;
-}
-
-.canvas-node.is-dim.is-head .is-face {
-  fill: var(--muted);
-}
-
-/* The face stays opaque, otherwise the rail would show through it. */
-.canvas-node.is-dim > text,
-.canvas-node.is-dim > circle:not(.is-face, .canvas-ring),
+.canvas-node.is-dim .canvas-marks,
+.canvas-backdrop.is-dim,
 .canvas-subject.is-dim {
   opacity: 0.4;
 }
@@ -284,6 +268,33 @@
 
 .canvas-chip .canvas-chip-line {
   stroke: none;
+}
+
+.canvas-chip.is-upright text {
+  font-size: 10px;
+  text-anchor: middle;
+}
+
+.has-plain-names .canvas-chip:not(.is-current, .is-tag) rect:not(.canvas-chip-line) {
+  fill: var(--bg);
+  stroke: none;
+}
+
+.has-plain-names .canvas-chip:not(.is-current, .is-tag, .is-inferred, .is-remote) text {
+  fill: var(--fg-strong);
+}
+
+.has-pills .canvas-chip rect:not(.canvas-chip-line) {
+  rx: 8px;
+}
+
+.has-pills .canvas-chip-line {
+  display: none;
+}
+
+.is-mono .network-svg,
+.is-mono .canvas-names {
+  font-family: var(--font-mono);
 }
 
 .canvas-chip-tag {

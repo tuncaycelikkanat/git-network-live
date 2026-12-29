@@ -2,7 +2,6 @@ import {
   axisText,
   buildTimeAxis,
   labelHeight,
-  nodeRadius,
   OVERVIEW_ZOOM,
   placeRailNames,
   placeRefLabels,
@@ -12,7 +11,23 @@ import {
 } from '../src/graphLayout';
 import type { BranchForecast } from '../src/types';
 import { EXPORT_LANE_MARGIN, getGraphPalette, GRAPH_FONT_FAMILY, type GraphPalette } from './theme';
-import { initials } from './utils';
+import {
+  arrowHeads,
+  backdrop,
+  DEFAULT_GRAPH_STYLE,
+  edgePainter,
+  isCute,
+  nodeArt,
+  placeUprightLabels,
+  styleSpec,
+  topology,
+  UPRIGHT_WIDTH,
+  usesUprightLabels,
+  type GraphStyleId,
+  type Mark,
+  type StyleScene,
+  type UprightLabel,
+} from './graphStyles';
 
 function stripXmlControlChars(value: string): string {
   let out = '';
@@ -72,9 +87,18 @@ export interface ExportOptions {
   forecasts?: Record<string, BranchForecast>;
   /** Zoom to draw at. Below 100% the picture simplifies the way the canvas does. */
   zoom?: number;
+  /** The layout has to be prepared with `styleLayout` for the same style. */
+  graphStyle?: GraphStyleId;
+  sizes?: Record<string, number> | null;
 }
 
+const markup = ({ tag, attrs, text }: Mark) =>
+  `<${tag}${Object.entries(attrs)
+    .map(([name, value]) => ` ${name}="${escapeXml(String(value))}"`)
+    .join('')}>${text === undefined ? '' : escapeXml(text)}</${tag}>`;
+
 const AXIS_HEIGHT = 24;
+const MONO_FONT_FAMILY = "ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace";
 const round = (value: number) => Math.round(value * 10) / 10;
 
 export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): string {
@@ -84,7 +108,6 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const k = options.zoom ?? 1;
   const ky = verticalScale(k);
   const overview = k < OVERVIEW_ZOOM;
-  const radius = nodeRadius(k);
   const pick = (item: { color: string; colorLight: string }) =>
     safeColor(dark ? item.color : item.colorLight, palette.accent);
   const line = (x1: number, y1: number, x2: number, y2: number, color: string, extra = '') =>
@@ -92,19 +115,44 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const text = (x: number, y: number, value: string, fill: string, extra = '') =>
     `<text x="${round(x)}" y="${round(y)}" fill="${fill}" dominant-baseline="central"${extra}>${escapeXml(value)}</text>`;
 
-  const labels = placeRefLabels(layout, {
+  const id = options.graphStyle ?? DEFAULT_GRAPH_STYLE;
+  const spec = styleSpec(id);
+  const scene: StyleScene = {
+    id,
+    layout,
+    dark,
+    ink: {
+      bg: palette.bg,
+      fg: palette.fg,
+      strong: palette.fgStrong,
+      muted: palette.muted,
+      accent: palette.accent,
+    },
+    headSha,
+    sizes: options.sizes ?? null,
+  };
+  const halfHeight = k >= 0.75 ? spec.halfHeight : undefined;
+  const labelOptions = {
     k,
     headSha,
     currentBranch: options.currentBranch,
     showTags: options.showTags,
     forecasts: options.forecasts,
-  });
-  const names = placeRailNames(layout, labels, { k, left: -Infinity, right: Infinity });
+    halfHeight,
+    above: spec.above && halfHeight !== undefined,
+  };
+  const uprightNames = usesUprightLabels(id, k);
+  const upright = uprightNames ? placeUprightLabels(layout, labelOptions) : [];
+  const labels = uprightNames ? [] : placeRefLabels(layout, labelOptions);
+  // The whole graph is in the picture, so an upright name is never out of view.
+  const names = uprightNames
+    ? []
+    : placeRailNames(layout, labels, { k, left: -Infinity, right: Infinity }, undefined, halfHeight);
 
   const offsetX = EXPORT_LANE_MARGIN + 34;
   const graphRight = labels.reduce(
     (right, label) => Math.max(right, label.x + label.width, label.subject ? label.subject.x + 290 : 0),
-    layout.width * k,
+    layout.width * k + (id === 'cards' ? 150 : 0),
   );
   const width = Math.ceil(graphRight + offsetX + 16);
   const legendHeight = layout.mode === 'branch' ? layout.lanes.length * 28 + 24 : 0;
@@ -131,9 +179,25 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const connectors = layout.edges.filter((edge) => edge.kind !== 'straight');
   const lines = layout.edges.filter((edge) => edge.kind === 'straight');
   const faint = k < 0.12;
+  const paintOf = edgePainter(scene);
+  const weight = k < 0.75 ? 0.55 : 1;
   const edges = [
-    ...connectors.map((edge) => stroke(pick(edge), faint ? 1 : 1.5, edge.path, faint ? ' opacity="0.3"' : '')),
-    ...lines.map((edge) => stroke(pick(edge), 2, edge.path)),
+    ...[...connectors, ...lines].map((edge) => {
+      if (overview) {
+        const connector = edge.kind !== 'straight';
+        return stroke(pick(edge), connector ? 1.5 : 2, edge.path, connector && faint ? ' opacity="0.3"' : '');
+      }
+      const paint = paintOf(edge);
+      if (!paint) return '';
+      return stroke(
+        safeColor(paint.color, palette.accent),
+        paint.width > 3 ? paint.width * weight : paint.width,
+        edge.path,
+        (paint.dash ? ` stroke-dasharray="${paint.dash}"` : '') +
+          (paint.round ? ' stroke-linecap="round"' : '') +
+          (paint.opacity === undefined ? '' : ` opacity="${paint.opacity}"`),
+      );
+    }),
     ...layout.stubs.map((stub) => stroke(pick(stub), 2, `M ${stub.x} ${stub.y} h -30`, ' stroke-dasharray="2 4"')),
   ].join('');
   const scale = k === 1 ? '' : ` transform="scale(${k} ${ky})"`;
@@ -142,34 +206,25 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     k === 1 ? edges : edges.replace(/<path /g, '<path vector-effect="non-scaling-stroke" ')
   }</g>`;
 
+  const shapeMarkup =
+    backdrop(scene, k, -Infinity, Infinity)
+      .map(({ key: _, ...mark }) => markup(mark))
+      .join('') +
+    arrowHeads(scene, k, () => true)
+      .map(({ color, d }) => `<path fill="${safeColor(color, palette.accent)}" d="${d}"/>`)
+      .join('');
+
   const nodeMarkup = Array.from(layout.nodes.values())
     .map((node) => {
-      const at = `cx="${round(node.x * k)}" cy="${round(node.y * ky)}"`;
-      const color = pick(node);
-      const head = node.sha === headSha;
-      const face = head ? palette.fgStrong : palette.bg;
-      if (k < 0.75) {
-        const fill = overview ? pick({ color: node.railColor, colorLight: node.railColorLight }) : color;
-        const ring = head || (node.isMerge && !overview);
-        return `<circle ${at} r="${head && overview ? 4 : radius}" fill="${ring ? face : fill}"${ring ? ` stroke="${color}" stroke-width="2"` : ''}/>`;
-      }
-      const inner =
-        node.isMerge && !head
-          ? `<circle ${at} r="${radius - 2.75}" fill="none" stroke="${color}" stroke-width="1"/>`
-          : '';
-      return `<circle ${at} r="${round(radius)}" fill="${face}" stroke="${color}" stroke-width="1.75"/>${inner}${text(
-        node.x * k,
-        node.y * ky,
-        initials(node.authorName),
-        head ? palette.bg : palette.fgStrong,
-        ` text-anchor="middle" font-size="${round(radius * 0.85)}" font-weight="600"`,
-      )}`;
+      const art = nodeArt(scene, node, k);
+      const size = art.scale === 1 ? '' : ` scale(${art.scale})`;
+      return `<g transform="translate(${round(node.x * k)} ${round(node.y * ky)})${size}">${art.marks.map(markup).join('')}</g>`;
     })
     .join('');
 
   const chipHeight = labelHeight(k);
-  const chipMarkup = (chip: RefChip, x: number, centerY: number, color: string, plain = false) => {
-    const y = Math.round(centerY - chipHeight / 2);
+  const chipRadius = isCute(id) ? chipHeight / 2 : 2;
+  const chipColors = (chip: RefChip, plain = false) => {
     const tag = chip.kind === 'tag';
     const fill = chip.current ? palette.fgStrong : tag ? palette.tagBg : plain ? palette.bg : palette.badgeBg;
     const border = chip.current ? palette.fgStrong : tag ? palette.tagStroke : plain ? 'none' : palette.badgeStroke;
@@ -180,6 +235,12 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
         : plain || chip.kind === 'remote'
           ? palette.muted
           : palette.badgeFg;
+    return { fill, border, fg };
+  };
+  const chipMarkup = (chip: RefChip, x: number, centerY: number, color: string, plain = false) => {
+    const y = Math.round(centerY - chipHeight / 2);
+    const tag = chip.kind === 'tag';
+    const { fill, border, fg } = chipColors(chip, plain);
     const left = Math.round(x);
     const mark = tag
       ? `<path d="M${left + 5.5} ${y + chipHeight / 2 - 3.5}h4l4 3.5-4 3.5h-4z" fill="none" stroke="${fg}"/>`
@@ -190,7 +251,7 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     const warning = chip.conflictFiles
       ? `<path d="M${warningX} ${y + chipHeight / 2 - 4.5}l5 9h-10zM${warningX} ${y + chipHeight / 2 - 1}v2" fill="none" stroke="${chip.current ? palette.bg : palette.yellow}" stroke-width="1.4" stroke-linejoin="round"/>`
       : '';
-    return `<g><title>${escapeXml(chip.name)}</title><rect x="${left + 0.5}" y="${y + 0.5}" width="${chip.width - 1}" height="${chipHeight - 1}" rx="2" fill="${fill}" stroke="${border}"/>${mark}${text(
+    return `<g><title>${escapeXml(chip.name)}</title><rect x="${left + 0.5}" y="${y + 0.5}" width="${chip.width - 1}" height="${chipHeight - 1}" rx="${chipRadius}" fill="${fill}" stroke="${border}"/>${isCute(id) && !tag ? '' : mark}${text(
       left + (tag ? 17 : 7),
       y + chipHeight / 2,
       chip.text,
@@ -199,16 +260,45 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     )}${warning}</g>`;
   };
 
+  const uprightChip = ({ chip, x, y, length }: UprightLabel['chips'][number], color: string) => {
+    const { fill, border, fg } = chipColors(chip);
+    const middle = (length - (chip.conflictFiles ? 14 : 0)) / 2;
+    const warning = chip.conflictFiles
+      ? `<path d="M0 ${length - 15}l5 9h-10zM0 ${length - 11.5}v2" fill="none" stroke="${chip.current ? palette.bg : palette.yellow}" stroke-width="1.4" stroke-linejoin="round"/>`
+      : '';
+    return `<g transform="translate(${round(x)} ${round(y)})"><title>${escapeXml(chip.name)}</title>${line(0, -6, 0, length + 6, color)}<rect x="${-UPRIGHT_WIDTH / 2 + 0.5}" y="0.5" width="${UPRIGHT_WIDTH - 1}" height="${length - 1}" rx="3" fill="${fill}" stroke="${border}"/><g transform="translate(0 ${middle}) rotate(90)">${text(0, 0, chip.text, fg, ` text-anchor="middle" font-size="10"${chip.current ? ' font-weight="600"' : ''}`)}</g>${warning}</g>`;
+  };
+  const uprightMarkup = upright
+    .map((label) => {
+      const node = layout.nodes.get(label.sha)!;
+      const color = pick({ color: node.railColor, colorLight: node.railColorLight });
+      const more = label.more
+        ? text(label.more.x, label.more.y, `+${label.hidden.length}`, palette.muted, ' text-anchor="middle"')
+        : '';
+      return label.chips.map((chip) => uprightChip(chip, color)).join('') + more;
+    })
+    .join('');
+
+  const branches = id === 'spine' ? topology(layout).branches : null;
   const nameMarkup = names
-    .map(({ segment, x, y, width: nameWidth, text: name }) =>
-      chipMarkup(
-        { name: segment.label ?? '', kind: 'local', text: name, width: nameWidth, current: false, conflictFiles: null },
+    .map(({ segment, x, y, width: nameWidth, text: name }) => {
+      const branch = branches?.find((item) => item.segment === segment);
+      const count = branch?.merged ? ` (${branch.nodes.length})` : '';
+      return chipMarkup(
+        {
+          name: segment.label ?? '',
+          kind: 'local',
+          text: name + count,
+          width: nameWidth + count.length * 6,
+          current: false,
+          conflictFiles: null,
+        },
         x,
         y,
         pick(segment),
         true,
-      ),
-    )
+      );
+    })
     .join('');
   const labelMarkup = labels
     .map((label) => {
@@ -252,7 +342,7 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     })
     .join('');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${escapeXml(GRAPH_FONT_FAMILY)}" font-size="11">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${escapeXml(spec.mono ? MONO_FONT_FAMILY : GRAPH_FONT_FAMILY)}" font-size="11">
   <rect width="100%" height="100%" fill="${palette.bg}"/>
   ${line(0, AXIS_HEIGHT, width, AXIS_HEIGHT, palette.border)}
   ${line(EXPORT_LANE_MARGIN - 12, 0, EXPORT_LANE_MARGIN - 12, height, palette.border)}
@@ -262,8 +352,10 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     ${bands}
     ${breaks}
     ${edgeMarkup}
+    ${shapeMarkup}
     ${nameMarkup}
     ${nodeMarkup}
+    ${uprightMarkup}
     ${labelMarkup}
   </g>
 </svg>`;

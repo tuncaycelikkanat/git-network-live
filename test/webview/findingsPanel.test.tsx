@@ -34,6 +34,10 @@ describe('isWebviewToHost runtime IPC guard', () => {
   it('accepts valid messages and rejects malformed or unknown payloads', () => {
     expect(isWebviewToHost({ type: 'ready' })).toBe(true);
     expect(isWebviewToHost({ type: 'setTheme', theme: 'tokyo-night' })).toBe(true);
+    const requestSizes = (shas: unknown) => isWebviewToHost({ type: 'requestSizes', shas });
+    expect(requestSizes(['a'.repeat(40)])).toBe(true);
+    expect(requestSizes(Array(301).fill('a'.repeat(40)))).toBe(false);
+    for (const shas of [undefined, [], ['--all'], ['HEAD'], [3]]) expect(requestSizes(shas)).toBe(false);
     expect(isWebviewToHost({ type: 'loadCommitFiles', sha: 'abc12345' })).toBe(true);
     expect(isWebviewToHost({ type: 'openDiff', a: '1111111', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);
     expect(isWebviewToHost({ type: 'openDiff', a: '', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);

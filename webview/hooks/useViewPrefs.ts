@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { LayoutMode } from '../../src/graphLayout';
 import type { ViewMode } from '../contracts';
+import { DEFAULT_GRAPH_STYLE, isGraphStyle, type GraphStyleId } from '../graphStyles';
 import { clamp } from '../utils';
 import { useHostMessages, type Host } from './useHost';
 
@@ -11,6 +12,8 @@ interface LayoutPrefs {
   detailsWidth: number;
   detailsHeight: number;
   layoutMode: LayoutMode;
+  /** A matter of taste, so it is the same in every repository. */
+  graphStyle: GraphStyleId;
   showTags: boolean;
   showMinimap: boolean;
   onlyMatches: boolean;
@@ -38,6 +41,7 @@ export const DEFAULT_LAYOUT: LayoutPrefs = {
   detailsWidth: 380,
   detailsHeight: 260,
   layoutMode: 'branch',
+  graphStyle: DEFAULT_GRAPH_STYLE,
   showTags: true,
   showMinimap: false,
   onlyMatches: false,
@@ -63,6 +67,7 @@ function parsePrefs(raw: unknown): ViewPrefs {
     detailsWidth: number(value.detailsWidth, DETAILS_MIN_WIDTH, 2000, base.detailsWidth),
     detailsHeight: number(value.detailsHeight, DETAILS_MIN_HEIGHT, 2000, base.detailsHeight),
     layoutMode: value.layoutMode === 'author' ? 'author' : 'branch',
+    graphStyle: isGraphStyle(value.graphStyle) ? value.graphStyle : base.graphStyle,
     showTags: flag(value.showTags, base.showTags),
     showMinimap: flag(value.showMinimap, base.showMinimap),
     onlyMatches: flag(value.onlyMatches, base.onlyMatches),
@@ -97,8 +102,10 @@ const storedKey = (stored: Stored, key: string): string =>
         .filter((root) => root.split(/[\\/]/).pop() === key)
         .at(-1) ?? key);
 
-const prefsFor = (stored: Stored, key: string): ViewPrefs =>
-  stored.repos[storedKey(stored, key)] ?? { ...stored.last, ...NO_FILTERS };
+const prefsFor = (stored: Stored, key: string): ViewPrefs => ({
+  ...(stored.repos[storedKey(stored, key)] ?? { ...stored.last, ...NO_FILTERS }),
+  graphStyle: stored.last.graphStyle,
+});
 
 export function useViewPrefs(host: Host, repoKey: string) {
   const [stored, setStored] = useState(() => readStored(host.getState()));

@@ -466,6 +466,27 @@ describe('App', () => {
     expect(count('saveView')).toBe(0);
   });
 
+  it('keeps the graph style for every repository and counts lines only for a style that shows them', async () => {
+    saved = { repos: { fixture: { graphStyle: 'metro' } }, last: { graphStyle: 'nonsense' } };
+    render(<App />);
+    await open();
+    const choose = (name: string) => fireEvent.click(screen.getByRole('menuitemradio', { name }));
+    fireEvent.click(button('Graph style'));
+    expect(screen.getByRole('menuitemradio', { name: 'Classic' }).getAttribute('aria-checked')).toBe('true');
+    choose('Hearts');
+    await waitFor(() => expect(last('saveView')?.view).toContain('"graphStyle":"hearts"'));
+    expect(count('requestSizes')).toBe(0);
+
+    choose('Heat blocks');
+    await waitFor(() => expect(count('requestSizes')).toBe(1));
+    const { shas } = last('requestSizes')!;
+    expect(shas).toHaveLength(initialData.commits.length);
+    send({ type: 'commitSizes', sizes: { [shas[0]]: 5000 } });
+    // Commits that could not be counted are not asked for again.
+    await wait(50);
+    expect(count('requestSizes')).toBe(1);
+  });
+
   it('survives saved state of an unknown shape', async () => {
     saved = { repos: { fixture: { view: 7, splitRatio: 'x', branches: [3], dateFrom: 'yesterday' } }, last: null };
     render(<App />);

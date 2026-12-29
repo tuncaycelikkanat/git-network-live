@@ -16,6 +16,8 @@ All notable changes to **Git Network Live** are documented here.
 - Links to commits, issues and new pull requests on GitHub, GitLab, Bitbucket and Codeberg. Nothing is sent until you open one.
 - Search covers the whole history, not only the loaded commits.
 - Deep Scan button in the Findings panel.
+- **Graph styles:** 22 ways to draw the network, from a metro map or message cards to hearts, cats and bunnies. Choose one with the palette button. Exports use the same style.
+- Two pink themes: Strawberry Milk and Cherry Night.
 
 ### Changed
 

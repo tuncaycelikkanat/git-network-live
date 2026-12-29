@@ -156,6 +156,22 @@ try {
   await waitFor(async () => (await graph.locator('[title*="onflict"]').count()) > 0, 'the conflict forecast');
   await step('opens and forecasts conflicts');
 
+  const style = async (name) => {
+    await graph.getByRole('button', { name: 'Graph style' }).click();
+    await graph.getByRole('menuitemradio', { name, exact: true }).click();
+    await graph.getByRole('menuitemradio', { name, exact: true }).press('Escape');
+  };
+  // The only look that needs numbers from Git: bigger commits get stronger colors.
+  await style('Heat blocks');
+  await waitFor(
+    async () => (await graph.locator('.canvas-marks rect[fill-opacity="0.3"]').count()) > 0,
+    'the number of changed lines',
+  );
+  await style('Cats');
+  await waitFor(async () => (await graph.locator('.canvas-marks ellipse').count()) > 0, 'the cats');
+  await step('changes the graph style');
+  await style('Classic');
+
   await menu(chip('feature/clean'), /^Merge feature\/clean/);
   const before = head();
   await choose('Always create a merge commit');

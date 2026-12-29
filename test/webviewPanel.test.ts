@@ -86,8 +86,8 @@ describe('createNonce / getWebviewHtml / createGraphPanel', () => {
 
     expect(html).toContain('webview.css?v=1.0.21');
     expect(html).toContain('webview.js?v=1.0.21');
-    expect(html).toContain('.canvas-viewport { position: absolute !important;');
-    expect(html).toContain('.app { height: 100% !important; display: flex !important;');
+    // Rules in the page itself would win over the stylesheet and break its layout.
+    expect(html).not.toMatch(/\.canvas-|\.app \{/);
   });
 
   it('creates a webview panel with the expected options and wires messages', () => {

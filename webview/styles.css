@@ -407,6 +407,50 @@ body:not([data-theme='auto']) .search-box {
   background: var(--panel-2);
 }
 
+/* ---------- graph style picker ---------- */
+
+.popover.style-popover {
+  width: 420px;
+}
+
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 4px;
+  padding: 2px 4px 6px;
+}
+
+.style-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.style-option .style-preview {
+  width: 100%;
+  height: 44px;
+}
+
+.style-option:hover,
+.style-option:focus {
+  border-color: var(--muted);
+  color: var(--fg-strong);
+}
+
+.style-option[aria-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--fg-strong);
+}
+
 /* ---------- popovers and menus ---------- */
 
 .popover-anchor {

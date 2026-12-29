@@ -148,6 +148,8 @@
             "dracula",
             "gruvbox-dark",
             "solarized-light",
+            "strawberry-milk",
+            "cherry-night",
             "high-contrast"
           ],
           "enumDescriptions": [
@@ -160,6 +162,8 @@
             "Dracula palette",
             "Gruvbox Dark warm retro palette",
             "Solarized Light palette",
+            "Strawberry Milk light pink palette",
+            "Cherry Night dark rose palette",
             "WCAG AAA High Contrast palette"
           ],
           "default": "auto",

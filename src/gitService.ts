@@ -610,6 +610,41 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
 
+/** Added plus deleted lines per commit, against its first parent. */
+export async function getCommitSizes(
+  repoPath: string,
+  shas: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, number>> {
+  shas.forEach(assertSha);
+  if (shas.length === 0) return {};
+  // Not worth a download: in a partial clone this fails and the graph draws every commit alike.
+  const output = await execGit(
+    repoPath,
+    [
+      'log',
+      '--no-walk=unsorted',
+      '-m',
+      '--first-parent',
+      '--root',
+      '--shortstat',
+      ...DIFF_SAFE_FLAGS,
+      '--format=%x00%H',
+      ...shas,
+      '--',
+    ],
+    { signal, timeout: 60_000 },
+  );
+  const sizes: Record<string, number> = {};
+  for (const block of output.split('\0')) {
+    const sha = block.slice(0, block.search(/\s|$/));
+    if (!SHA_RE.test(sha)) continue;
+    const count = (pattern: RegExp) => Number(pattern.exec(block)?.[1] ?? 0);
+    sizes[sha] = count(/(\d+) insertions?\(\+\)/) + count(/(\d+) deletions?\(-\)/);
+  }
+  return sizes;
+}
+
 export async function getCompareFiles(repoPath: string, a: string, b: string): Promise<FileChange[]> {
   assertSha(a);
   assertSha(b);

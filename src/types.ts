@@ -9,6 +9,8 @@ export const BUILTIN_THEME_IDS = [
   'dracula',
   'gruvbox-dark',
   'solarized-light',
+  'strawberry-milk',
+  'cherry-night',
   'high-contrast',
 ] as const;
 
@@ -138,6 +140,8 @@ export type HostToWebview =
   | { type: 'working'; state: WorkingState }
   /** Predicted result of merging each local branch into `base`. Keys are branch names. */
   | { type: 'forecast'; base: string; results: Record<string, BranchForecast> }
+  /** Changed lines per commit. Commits that could not be counted are missing. */
+  | { type: 'commitSizes'; sizes: Record<string, number> }
   | { type: 'repos'; repos: RepoChoice[]; current: string }
   | { type: 'loadError'; message: string }
   | {
@@ -201,6 +205,7 @@ export type WebviewToHost =
   | { type: 'searchHistory'; query: string; branches?: string[] }
   | { type: 'action'; action: GitAction }
   | { type: 'requestForecast' }
+  | { type: 'requestSizes'; shas: string[] }
   | { type: 'selectRepo'; root: string }
   | { type: 'openChange'; path: string; state: ChangedPath['state'] }
   | { type: 'openScm' }
@@ -210,6 +215,9 @@ export type WebviewToHost =
   | { type: 'openWeb'; page: 'commit' | 'issue' | 'pullRequest'; value: string }
   | { type: 'saveView'; view: string }
   | { type: 'showLog' };
+
+/** Commits per `requestSizes` message: their ids have to fit on a Windows command line. */
+export const MAX_SIZE_REQUEST = 300;
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 const FINDING_ID_RE = /^f-[0-9a-f]{6,16}$/i;
@@ -293,6 +301,10 @@ export function isWebviewToHost(value: unknown): value is WebviewToHost {
     case 'openScm':
     case 'showLog':
       return true;
+    case 'requestSizes':
+      return (
+        Array.isArray(msg.shas) && msg.shas.length > 0 && msg.shas.length <= MAX_SIZE_REQUEST && msg.shas.every(isSha)
+      );
     case 'saveView':
       return isNonEmptyStr(msg.view, 4096);
     case 'action':

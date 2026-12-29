@@ -8,6 +8,7 @@ import {
   countCommits,
   getCompareFiles,
   getCommitFiles,
+  getCommitSizes,
   getGitDirs,
   getRefInfos,
   getRepoInfo,
@@ -74,6 +75,7 @@ const deepScanByRepo = new Map<string, { fingerprint: string; findings: Finding[
 const deepScansRunning = new Set<string>();
 let searchAbort: AbortController | null = null;
 let forecastAbort: AbortController | null = null;
+let sizesAbort: AbortController | null = null;
 /** Results per branch SHA, valid while `base` is the checked-out commit. */
 const forecastCache = new Map<string, { base: string; results: Map<string, BranchForecast> }>();
 let lastUndo: { repoRoot: string; entry: UndoEntry; id: number } | null = null;
@@ -158,6 +160,8 @@ function bumpSession(): number {
   searchAbort = null;
   forecastAbort?.abort();
   forecastAbort = null;
+  sizesAbort?.abort();
+  sizesAbort = null;
   webUrl = null;
   pendingRefresh = false;
   pendingRefreshLoud = false;
@@ -891,6 +895,24 @@ async function sendForecast(): Promise<void> {
   }
 }
 
+async function sendCommitSizes(shas: string[]): Promise<void> {
+  if (disposed || !panel || !panelState) return;
+  sizesAbort?.abort();
+  const abort = new AbortController();
+  sizesAbort = abort;
+  const gen = sessionGen;
+  let sizes: Record<string, number> = {};
+  try {
+    sizes = await getCommitSizes(panelState.repoRoot, shas, abort.signal);
+  } catch (error) {
+    if (abort.signal.aborted) return;
+    output.appendLine(`Counting changed lines failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (disposed || abort.signal.aborted || gen !== sessionGen) return;
+  // Answered even when nothing was counted, because the next request waits for this one.
+  panel?.webview.postMessage({ type: 'commitSizes', sizes });
+}
+
 /** The real path of a repository file, or null when it lies outside the repository or inside `.git`. */
 async function insideRepo(repoRoot: string, relativePath: string): Promise<string | null> {
   const full = path.resolve(repoRoot, relativePath);
@@ -1103,6 +1125,9 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
       return;
     case 'requestForecast':
       await sendForecast();
+      return;
+    case 'requestSizes':
+      await sendCommitSizes(message.shas);
       return;
     case 'selectRepo':
       // Only repositories we offered: the webview does not get to name arbitrary folders.

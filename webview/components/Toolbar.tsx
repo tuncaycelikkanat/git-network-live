@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import type { LayoutMode } from '../../src/graphLayout';
 import type { GitAction, RepoChoice, ThemePreference, WorkingState } from '../../src/types';
 import type { ViewMode } from '../contracts';
+import type { GraphStyleId } from '../graphStyles';
 import { busyReason } from '../menus';
 import { THEME_CHOICES } from '../theme';
 import { shortSha } from '../utils';
@@ -22,6 +23,7 @@ import {
 } from './Icons';
 import { Popover } from './Popover';
 import { SearchBox, type SearchBoxProps } from './SearchBox';
+import { StylePicker } from './StylePicker';
 
 export interface AuthorOption {
   key: string;
@@ -67,6 +69,9 @@ export interface ToolbarProps {
 
   layoutMode: LayoutMode;
   onLayoutModeChange: (mode: LayoutMode) => void;
+  graphStyle: GraphStyleId;
+  onGraphStyleChange: (style: GraphStyleId) => void;
+  dark: boolean;
   theme: ThemePreference;
   onThemeChange: (theme: ThemePreference) => void;
   showTags: boolean;
@@ -366,6 +371,9 @@ export function Toolbar(props: ToolbarProps) {
           <span>Health</span>
           {problemCount > 0 && <span className="count-badge warn">{problemCount}</span>}
         </button>
+        {view !== 'list' && (
+          <StylePicker value={props.graphStyle} dark={props.dark} onChange={props.onGraphStyleChange} />
+        )}
         <MoreMenu {...props} />
       </div>
     </div>

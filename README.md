@@ -20,6 +20,8 @@ It runs on your machine with your own Git. No account, no telemetry, and nothing
 
 **Clean up old branches.** Pick from merged, squash-merged and gone branches in one list. Branches that are not merged start unticked.
 
+**Pick a look.** The palette button changes how the network is drawn: classic, metro map, circuit board, message cards, dots sized by changed lines and more, plus hearts, cats, bunnies and other cute ones. Try the Strawberry Milk or Cherry Night theme with them.
+
 **Search everything.** Search by message, author, branch, tag or SHA across the whole history, not only the commits on screen.
 
 **Compare.** Mark two commits to see the files that differ, and open any of them in VS Code's diff editor.
@@ -53,7 +55,7 @@ Press `?` in the graph for all keyboard shortcuts. The most useful ones:
 - `gitNetworkLive.showRemoteRefs` (default `true`)
 - `gitNetworkLive.dedupeTrackingRefs` (default `true`)
 - `gitNetworkLive.autoOpen` (default `false`)
-- `gitNetworkLive.theme` (default `"auto"`, 10 themes)
+- `gitNetworkLive.theme` (default `"auto"`, 12 themes)
 - `gitNetworkLive.authorColors` (default `{}`)
 - `gitNetworkLive.authorAliases` (default `{}`)
 

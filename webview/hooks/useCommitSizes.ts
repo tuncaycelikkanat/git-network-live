@@ -1,0 +1,38 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { MAX_SIZE_REQUEST, type Commit } from '../../src/types';
+import { useHostMessages, type Host } from './useHost';
+
+/** Counts changed lines, but only while a graph style shows them. Commits never change, so each is asked for once. */
+export function useCommitSizes(host: Host, commits: Commit[], wanted: boolean, repo: string) {
+  const [sizes, setSizes] = useState<Record<string, number>>({});
+  const asked = useRef(new Set<string>());
+  const waiting = useRef(false);
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    // The host drops requests of the repository that was open before.
+    asked.current.clear();
+    waiting.current = false;
+    setSizes({});
+    setRound((value) => value + 1);
+  }, [repo]);
+
+  useHostMessages((message) => {
+    if (message.type !== 'commitSizes') return;
+    waiting.current = false;
+    setSizes((previous) => ({ ...previous, ...message.sizes }));
+    setRound((value) => value + 1);
+  });
+
+  useEffect(() => {
+    if (!wanted || waiting.current) return;
+    const shas = commits.map((commit) => commit.sha).filter((sha) => !asked.current.has(sha));
+    if (shas.length === 0) return;
+    const next = shas.slice(0, MAX_SIZE_REQUEST);
+    for (const sha of next) asked.current.add(sha);
+    waiting.current = true;
+    host.post({ type: 'requestSizes', shas: next });
+  }, [host, commits, wanted, round]);
+
+  return sizes;
+}

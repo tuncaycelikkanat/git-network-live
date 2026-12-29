@@ -9,9 +9,9 @@ import {
   THEMES,
 } from '../webview/theme';
 
-describe('10-theme system', () => {
-  it('defines all 9 built-in themes plus auto with valid palettes and swatches', () => {
-    expect(THEME_CHOICES).toHaveLength(10);
+describe('theme system', () => {
+  it('defines the built-in themes plus auto with valid palettes and swatches', () => {
+    expect(THEME_CHOICES).toHaveLength(BUILTIN_THEME_IDS.length + 1);
     expect(THEME_CHOICES[0].id).toBe('auto');
 
     for (const id of BUILTIN_THEME_IDS) {

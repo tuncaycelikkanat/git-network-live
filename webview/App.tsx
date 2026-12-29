@@ -16,6 +16,9 @@ import { StatusLine } from './components/StatusLine';
 import { Toast } from './components/Toast';
 import { Toolbar, type AuthorOption, type RefOption } from './components/Toolbar';
 import { reachableFrom, useCommitFilters } from './hooks/useCommitFilters';
+import { styleLayout, styleSpec } from './graphStyles';
+import { measureText } from './measure';
+import { useCommitSizes } from './hooks/useCommitSizes';
 import { useExport } from './hooks/useExport';
 import { useFindings } from './hooks/useFindings';
 import { useForecasts } from './hooks/useForecasts';
@@ -156,6 +159,7 @@ export function App() {
     clearSelection();
   }, [repo.loads, clearSelection]);
 
+  const { graphStyle, showTags } = prefs;
   const buildLayout = useCallback(
     () =>
       buildGraphLayout(loadedCommits, {
@@ -167,16 +171,29 @@ export function App() {
     [loadedCommits, prefs.layoutMode, config?.showRemoteRefs, config?.dedupeTrackingRefs],
   );
   const networkVisible = prefs.view !== 'list';
-  const layout = useMemo(() => (networkVisible ? buildLayout() : null), [networkVisible, buildLayout]);
+  const plainLayout = useMemo(() => (networkVisible ? buildLayout() : null), [networkVisible, buildLayout]);
+  const layout = useMemo(
+    () => plainLayout && styleLayout(plainLayout, graphStyle, { showTags, measure: measureText }),
+    [plainLayout, graphStyle, showTags],
+  );
+  const commitSizes = useCommitSizes(
+    host,
+    loadedCommits,
+    networkVisible && styleSpec(graphStyle).sizes === true,
+    // A full load can drop a request that is still running, so it starts over as well.
+    `${repo.currentRepo}\n${repo.loads}`,
+  );
   const exportNetwork = useExport(host, {
-    getLayout: () => layout ?? buildLayout(),
+    getLayout: () => layout ?? styleLayout(buildLayout(), graphStyle, { showTags, measure: measureText }),
     options: {
       dark: theme.isDark,
       palette: theme.palette,
-      showTags: prefs.showTags,
+      showTags,
       headSha,
       currentBranch,
       forecasts,
+      graphStyle,
+      sizes: commitSizes,
     },
     onError: (message) => showToast(message, 'error'),
   });
@@ -444,6 +461,8 @@ export function App() {
           highlightedAuthor={highlightedAuthor}
           fitToken={fitToken}
           latestToken={latestToken}
+          graphStyle={graphStyle}
+          sizes={commitSizes}
         />
       )}
       {prefs.showMinimap && loadedCommits.length > 0 && (
@@ -617,6 +636,9 @@ export function App() {
         onToggleHealth={() => setHealthOpen(!healthOpen)}
         layoutMode={prefs.layoutMode}
         onLayoutModeChange={setLayoutMode}
+        graphStyle={graphStyle}
+        onGraphStyleChange={(style) => patchPrefs({ graphStyle: style })}
+        dark={theme.isDark}
         theme={themePreference}
         onThemeChange={(next) => {
           setThemePreference(next);

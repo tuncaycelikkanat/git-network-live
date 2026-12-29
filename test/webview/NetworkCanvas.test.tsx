@@ -279,6 +279,7 @@ describe('NetworkCanvas drawing', () => {
 
   it('draws horizontal labels, the current branch, merged branch names and conflict marks', async () => {
     const { container } = setup(history(), {
+      graphStyle: 'rings',
       headSha: sha('a4'),
       forecasts: { wip: { status: 'conflict', files: ['src/a.ts'] }, main: { status: 'clean', files: [] } },
     });
