@@ -142,15 +142,13 @@ export function shortRef(refname: string): string | null {
   return null;
 }
 
-export async function getRefInfos(repoPath: string): Promise<Map<string, RefInfo[]>> {
+export async function getRefInfos(repoPath: string, options?: GitRunOptions): Promise<Map<string, RefInfo[]>> {
   const format = '%(refname)%09%(objectname)%09%(*objectname)%09%(symref)';
-  const output = await execGit(repoPath, [
-    'for-each-ref',
-    `--format=${format}`,
-    'refs/heads',
-    'refs/remotes',
-    'refs/tags',
-  ]);
+  const output = await execGit(
+    repoPath,
+    ['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/remotes', 'refs/tags'],
+    options,
+  );
   const bySha = new Map<string, RefInfo[]>();
 
   for (const line of output.split('\n')) {
@@ -322,7 +320,7 @@ async function resolveRefNames(repoPath: string, names: string[], signal?: Abort
       .split('\n')
       .filter(Boolean),
   );
-  if (await hasValidHead(repoPath)) known.add('HEAD');
+  if (await hasValidHead(repoPath, { signal })) known.add('HEAD');
   const resolved = names.flatMap(
     (name) =>
       [name, `refs/heads/${name}`, `refs/remotes/${name}`, `refs/tags/${name}`].find((full) => known.has(full)) ?? [],
@@ -347,7 +345,7 @@ export async function searchCommits(
   const scope = refs ? await resolveRefNames(repoPath, refs, signal) : null;
   if (scope?.length === 0) return { commits: [], truncated: false };
   // Ref lists go through stdin because Windows limits the length of a command line.
-  const revArgs = scope ? ['--stdin'] : await graphRevs(repoPath);
+  const revArgs = scope ? ['--stdin'] : await graphRevs(repoPath, { signal });
   const input = scope ? `${scope.join('\n')}\n` : undefined;
 
   const matching = (flag: '--grep' | '--author') =>
@@ -381,13 +379,13 @@ export async function searchCommits(
   const byRefOrSha = async (): Promise<RawCommit[]> => {
     const needle = query.toLowerCase();
     const named: string[] = [];
-    for (const [sha, infos] of await getRefInfos(repoPath)) {
+    for (const [sha, infos] of await getRefInfos(repoPath, { signal })) {
       if (infos.some((ref) => ref.name.toLowerCase().includes(needle))) named.push(sha);
     }
     const shas = new Set(scope ? await reachable(named) : named);
     if (/^[0-9a-f]{4,64}$/i.test(query)) {
       const sha = (
-        await execGit(repoPath, ['rev-parse', '--verify', '--quiet', `${query}^{commit}`]).catch(() => '')
+        await execGit(repoPath, ['rev-parse', '--verify', '--quiet', `${query}^{commit}`], { signal }).catch(() => '')
       ).trim();
       // Ignore dangling commits: the graph only shows history reachable from a ref or HEAD.
       if (sha) for (const hit of await reachable([sha])) shas.add(hit);

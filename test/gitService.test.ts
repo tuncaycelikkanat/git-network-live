@@ -20,6 +20,7 @@ import {
   showFileContent,
 } from '../src/gitService';
 import { checkout, createBranch, cherryPick, fetchAll, merge } from '../src/gitOps';
+import { setGitBinary } from '../src/gitRunner';
 import type { RefInfo } from '../src/gitService';
 
 const repos: string[] = [];
@@ -565,6 +566,28 @@ describe('write operations', () => {
     const abort = new AbortController();
     abort.abort();
     await expect(searchCommits(repo, 'login', 10, abort.signal)).rejects.toThrow();
+  });
+
+  it.skipIf(process.platform === 'win32')('starts no git process for a cancelled search', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', '1\n');
+    commit(repo, 'first');
+    const log = join(repo, 'calls.log');
+    const wrapper = join(repo, 'git-wrapper');
+    writeFileSync(wrapper, `#!/bin/sh\necho "$*" >> '${log}'\nexec git "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    setGitBinary(wrapper);
+    try {
+      const abort = new AbortController();
+      abort.abort();
+      await expect(searchCommits(repo, 'first', 10, abort.signal)).rejects.toThrow();
+      await new Promise((done) => setTimeout(done, 200));
+      expect(existsSync(log)).toBe(false);
+      await searchCommits(repo, 'first', 10);
+      expect(existsSync(log)).toBe(true);
+    } finally {
+      setGitBinary(null);
+    }
   });
 
   it('never drops ref-name and SHA hits when results are capped', async () => {
