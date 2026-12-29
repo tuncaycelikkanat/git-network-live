@@ -218,6 +218,11 @@ try {
   // For the same reason, closing can wait forever.
   await Promise.race([app?.close().catch(() => {}), new Promise((done) => setTimeout(done, 5000))]);
   if (main?.exitCode === null && main.signalCode === null) main.kill('SIGKILL');
-  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try {
+    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    // VS Code may still be writing while it shuts down. That says nothing about the extension.
+    console.warn(`Could not remove ${temp}: ${error.message}`);
+  }
 }
 process.exit(exitCode);

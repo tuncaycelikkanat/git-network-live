@@ -105,7 +105,7 @@ describe('gitParser', () => {
       expect(page).toHaveLength(2);
       expect(page.map((commit) => commit.subject)).toEqual(['two', 'one']);
     } finally {
-      rmSync(repo, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     }
   });
 });

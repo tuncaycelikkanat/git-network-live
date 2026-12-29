@@ -53,7 +53,7 @@ const refs = (...entries: Array<[string, RefInfo['kind']]>): RefInfo[] =>
 
 afterEach(() => {
   while (repos.length > 0) {
-    rmSync(repos.pop()!, { recursive: true, force: true });
+    rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   }
 });
 
@@ -519,7 +519,9 @@ describe('write operations', () => {
     write(repo, 'a.txt', 'base\n');
     commit(repo, 'base');
     const main = await getGitDirs(repo);
-    expect(main.gitDir).toBe(main.commonDir);
+    // The temporary folder can be a symlink (macOS) or a short 8.3 name (Windows).
+    const real = realpathSync.native;
+    expect(real(main.gitDir)).toBe(real(main.commonDir));
 
     const parent = mkdtempSync(join(tmpdir(), 'gnl-wt-'));
     repos.push(parent);
@@ -527,8 +529,8 @@ describe('write operations', () => {
     git(repo, 'worktree', 'add', '-q', '-b', 'linked', worktree);
     const linked = await getGitDirs(worktree);
     expect(existsSync(join(linked.gitDir, 'HEAD'))).toBe(true);
-    expect(linked.gitDir).not.toBe(linked.commonDir);
-    expect(realpathSync(linked.commonDir)).toBe(realpathSync(main.commonDir));
+    expect(real(linked.gitDir)).not.toBe(real(linked.commonDir));
+    expect(real(linked.commonDir)).toBe(real(main.commonDir));
   });
 
   it('searches message, author, ref and SHA across history, ignoring dangling commits', async () => {

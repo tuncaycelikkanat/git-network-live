@@ -38,7 +38,7 @@ function initRepo(): string {
 }
 
 afterEach(() => {
-  while (repos.length) rmSync(repos.pop()!, { recursive: true, force: true });
+  while (repos.length) rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 });
 
 describe('deepScan pure analyzers', () => {
