@@ -26,6 +26,7 @@ function createRepo() {
   git('config', 'user.name', 'E2E User');
   git('config', 'user.email', 'e2e@example.com');
   git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
   commit('greeting.txt', 'hello\n', 'Add greeting');
   commit('parser.txt', '1\n', 'Add parser');
   git('branch', 'old/merged');

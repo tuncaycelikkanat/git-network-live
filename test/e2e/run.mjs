@@ -17,6 +17,7 @@ try {
   git('config', 'user.name', 'E2E User');
   git('config', 'user.email', 'e2e@example.com');
   git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
   for (let i = 1; i <= 3; i += 1) {
     writeFileSync(join(repo, 'a.txt'), `${i}\n`);
     git('add', '-A');
