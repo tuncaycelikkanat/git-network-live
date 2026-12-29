@@ -99,12 +99,15 @@ try {
   page.on('console', (message) => {
     if (/Content Security Policy|gitNetworkLive/i.test(message.text())) problems.push(message.text());
   });
-  await app.evaluate(({ BrowserWindow }) => {
-    const window = BrowserWindow.getAllWindows()[0];
-    window.unmaximize();
-    window.setBounds({ x: 0, y: 0, width: 1440, height: 900 });
-  });
   await page.waitForSelector('.monaco-workbench', { timeout: 30_000 });
+  await app
+    .evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.unmaximize();
+      window.setBounds({ x: 0, y: 0, width: 1440, height: 900 });
+    })
+    // Playwright cannot reach the main process of older VS Code versions.
+    .catch(() => page.evaluate('moveTo(0, 0); resizeTo(1440, 900)'));
   await page.locator('.statusbar-item', { hasText: 'Network' }).first().click({ timeout: 20_000 });
 
   let graph;
@@ -210,7 +213,10 @@ try {
   if (shots && page) await page.screenshot({ path: join(shots, 'failure.png') }).catch(() => {});
   exitCode = 1;
 } finally {
-  await app?.close().catch(() => {});
+  const main = app?.process();
+  // For the same reason, closing can wait forever.
+  await Promise.race([app?.close().catch(() => {}), new Promise((done) => setTimeout(done, 5000))]);
+  if (main?.exitCode === null && main.signalCode === null) main.kill('SIGKILL');
   rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 process.exit(exitCode);
