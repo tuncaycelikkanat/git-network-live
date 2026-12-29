@@ -1,101 +1,688 @@
 import { memo } from 'preact/compat';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
-import type { GraphLayout, LayoutNode } from '../src/graphLayout';
-import type { Viewport } from '../src/types';
-import type { LabelMode } from './components/Toolbar';
+import {
+  axisText,
+  buildTimeAxis,
+  clampViewport,
+  commitAt,
+  commitOnNextRail,
+  commitsBetween,
+  commitsByColumn,
+  estimateTextWidth,
+  fitText,
+  fitViewport,
+  formatDay,
+  labelHeight,
+  latestViewport,
+  nodeRadius,
+  OVERVIEW_ZOOM,
+  placeRailNames,
+  placeRefLabels,
+  subjectRoom,
+  verticalScale,
+  type AxisTick,
+  type GraphLayout,
+  type LayoutNode,
+  type RailName,
+  type RefChip,
+  type RefLabel,
+} from '../src/graphLayout';
+import type { BranchForecast, Commit, Viewport } from '../src/types';
+import type { NetworkCanvasProps } from './contracts';
 import { MinusIcon, PlusIcon } from './components/Icons';
-import { estimateBadgeLength, getGraphPalette, GRAPH_FONT_FAMILY, type GraphPalette } from './theme';
-import { clamp, clampViewportToBounds, initials } from './utils';
+import { clamp, formatDate, initials, shortSha } from './utils';
+import './canvas.css';
 
-interface NetworkCanvasProps {
+/** The scene is drawn this far past every edge, and redrawn once a pan has used up half of it. */
+const OVERSCAN = 320;
+const ANCHOR_STEP = 320;
+const DRAG_THRESHOLD = 4;
+const SUBJECT_ZOOM = 1.6;
+
+type Size = { width: number; height: number };
+
+const textWidths = new Map<string, number>();
+let textContext: CanvasRenderingContext2D | null | undefined;
+
+function measureText(text: string): number {
+  if (textContext === undefined) {
+    textContext =
+      typeof CanvasRenderingContext2D === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+    if (textContext) textContext.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+  }
+  if (!textContext) return estimateTextWidth(text);
+  let width = textWidths.get(text);
+  if (width === undefined) {
+    width = textContext.measureText(text).width;
+    if (textWidths.size > 20_000) textWidths.clear();
+    textWidths.set(text, width);
+  }
+  return width;
+}
+
+const nodeLabels = new WeakMap<LayoutNode, string>();
+
+function nodeLabel(node: LayoutNode): string {
+  let label = nodeLabels.get(node);
+  if (label === undefined) {
+    label = [node.subject, node.authorName, formatDay(node.date), ...node.refs].join(', ');
+    nodeLabels.set(node, label);
+  }
+  return label;
+}
+
+const conflictTitle = (files: string[]) =>
+  `Merging would conflict${files.length > 0 ? ` in:\n${files.slice(0, 12).join('\n')}` : ''}${
+    files.length > 12 ? `\nand ${files.length - 12} more` : ''
+  }`;
+
+const same = (a: Viewport, b: Viewport) => a.x === b.x && a.y === b.y && a.k === b.k;
+
+/* ---------- edges ---------- */
+
+interface EdgeLayerProps {
   layout: GraphLayout;
-  viewport: Viewport;
-  onViewportChange: (viewport: Viewport) => void;
+  dark: boolean;
+  isDim: ((node: LayoutNode) => boolean) | null;
+  /** During a search every line steps back, so that the matching commits stand out. */
+  dimAll: boolean;
+  overview: boolean;
+  /** Hides connectors behind the branches when they are too dense to follow. */
+  faint: boolean;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/** One path per color keeps the element count independent of the number of commits. */
+const EdgeLayer = memo(function EdgeLayer({
+  layout,
+  dark,
+  isDim,
+  dimAll,
+  overview,
+  faint,
+  minX,
+  maxX,
+  minY,
+  maxY,
+}: EdgeLayerProps) {
+  const paths = useMemo(() => {
+    const groups = new Map<string, { color: string; className: string; d: string[] }>();
+    const add = (className: string, color: string, d: string) => {
+      const key = `${className}${color}`;
+      const group = groups.get(key);
+      if (group) group.d.push(d);
+      else groups.set(key, { color, className, d: [d] });
+    };
+    for (const edge of layout.edges) {
+      const from = layout.nodes.get(edge.from);
+      const to = layout.nodes.get(edge.to);
+      if (!from || !to) continue;
+      // Long edges stay visible even when both of their commits are off-screen.
+      if (Math.max(from.x, to.x) < minX || Math.min(from.x, to.x) > maxX) continue;
+      if (Math.max(from.y, to.y) < minY || Math.min(from.y, to.y) > maxY) continue;
+      const dim = dimAll || (isDim !== null && isDim(from) && isDim(to));
+      const crossing = edge.kind !== 'straight';
+      const className = `${crossing ? (faint ? 'is-faint' : 'is-crossing') : ''}${dim ? ' is-dim' : ''}`;
+      add(className, dark ? edge.color : edge.colorLight, edge.path);
+    }
+    for (const stub of layout.stubs) {
+      if (stub.x < minX || stub.x - 30 > maxX) continue;
+      add('is-stub', dark ? stub.color : stub.colorLight, `M ${stub.x} ${stub.y} h -30`);
+    }
+    if (overview) {
+      for (const node of layout.nodes.values()) {
+        const dim = isDim !== null && isDim(node);
+        add(`is-dots${dim ? ' is-dim' : ''}`, dark ? node.railColor : node.railColorLight, `M${node.x} ${node.y}h0`);
+      }
+    }
+    // Connectors first, then branches, then dots.
+    const depth = (name: string) =>
+      name.startsWith('is-dots') ? 2 : name.startsWith('is-faint') || name.startsWith('is-crossing') ? 0 : 1;
+    return Array.from(groups.values(), (group) => ({ ...group, d: group.d.join('') })).sort(
+      (a, b) => depth(a.className) - depth(b.className) || Number(b.d.length) - Number(a.d.length),
+    );
+  }, [layout, dark, isDim, dimAll, overview, faint, minX, maxX, minY, maxY]);
+
+  return (
+    <>
+      {paths.map((path) => (
+        <path key={`${path.className}${path.color}`} className={path.className} stroke={path.color} d={path.d} />
+      ))}
+    </>
+  );
+});
+
+/* ---------- commits and labels ---------- */
+
+interface NodeProps {
+  node: LayoutNode;
+  x: number;
+  y: number;
+  r: number;
+  dark: boolean;
+  head: boolean;
+  dim: boolean;
+  selected: boolean;
+  compare: 'A' | 'B' | null;
+  hovered: boolean;
+  match: boolean;
+  tabStop: boolean;
+  detailed: boolean;
+}
+
+const CommitNode = memo(function CommitNode({
+  node,
+  x,
+  y,
+  r,
+  dark,
+  head,
+  dim,
+  selected,
+  compare,
+  hovered,
+  match,
+  tabStop,
+  detailed,
+}: NodeProps) {
+  const color = dark ? node.color : node.colorLight;
+  return (
+    <g
+      data-node={node.sha}
+      className={`canvas-node${head ? ' is-head' : ''}${dim ? ' is-dim' : ''}`}
+      transform={`translate(${x} ${y})`}
+      role="button"
+      tabindex={tabStop ? 0 : -1}
+      aria-label={`${nodeLabel(node)}${head ? ', HEAD' : ''}${compare ? `, compare ${compare}` : ''}`}
+      aria-pressed={selected}
+    >
+      {match && <circle className="canvas-ring is-match" r={r + 7} />}
+      {compare && <circle className="canvas-ring is-compare" r={r + (selected ? 7 : 3.5)} />}
+      {selected && <circle className="canvas-ring is-selected" r={r + 3.5} />}
+      {hovered && !selected && !compare && <circle className="canvas-ring is-hover" r={r + 3} />}
+      <circle className="canvas-ring is-focus" r={r + 5.5} />
+      {detailed ? (
+        <>
+          <circle className="is-face" r={r} stroke={color} stroke-width={1.75} />
+          {node.isMerge && !head && <circle r={r - 2.75} fill="none" stroke={color} stroke-width="1" />}
+          <text font-size={r * 0.85}>{initials(node.authorName)}</text>
+        </>
+      ) : (
+        <circle
+          className={node.isMerge || head ? 'is-face' : undefined}
+          r={r}
+          fill={color}
+          stroke={color}
+          stroke-width={node.isMerge || head ? 2 : 0}
+        />
+      )}
+    </g>
+  );
+});
+
+function Chip({
+  chip,
+  sha,
+  x,
+  y,
+  color,
+  height,
+  className = '',
+}: {
+  chip: RefChip;
+  sha: string;
+  x: number;
+  y: number;
+  color: string;
+  height: number;
+  className?: string;
+}) {
+  const state = chip.current ? 'is-current' : `is-${chip.kind}`;
+  const textX = chip.kind === 'tag' ? 17 : 7;
+  return (
+    <g
+      className={`canvas-chip ${state} ${className}`}
+      transform={`translate(${Math.round(x)} ${Math.round(y - height / 2)})`}
+      data-sha={sha}
+      data-ref={chip.name}
+      data-kind={chip.kind}
+    >
+      <title>{chip.conflictFiles ? `${chip.name}\n${conflictTitle(chip.conflictFiles)}` : chip.name}</title>
+      <rect x="0.5" y="0.5" width={chip.width - 1} height={height - 1} rx="2" />
+      {chip.kind !== 'tag' && !chip.current && (
+        <rect className="canvas-chip-line" style={{ fill: color }} width="2.5" height={height} rx="1" />
+      )}
+      {chip.kind === 'tag' && <path className="canvas-chip-tag" d={`M5.5 ${height / 2 - 3.5}h4l4 3.5-4 3.5h-4z`} />}
+      <text x={textX} y={height / 2}>
+        {chip.text}
+      </text>
+      {chip.conflictFiles && (
+        <path
+          className="canvas-chip-warning"
+          d={`M${chip.width - 11} ${height / 2 - 4.5}l5 9h-10zM${chip.width - 11} ${height / 2 - 1}v2`}
+        />
+      )}
+    </g>
+  );
+}
+
+function RefLabelView({ label, node, dark, dim, height }: LabelViewProps) {
+  const color = dark ? node.railColor : node.railColorLight;
+  let x = label.x;
+  return (
+    <>
+      {label.chips.map((chip) => {
+        const at = x;
+        x += chip.width + 4;
+        return <Chip key={chip.name} chip={chip} sha={label.sha} x={at} y={label.y} color={color} height={height} />;
+      })}
+      {label.hidden.length > 0 && (
+        <g
+          className="canvas-chip is-more"
+          transform={`translate(${Math.round(x)} ${Math.round(label.y - height / 2)})`}
+          data-sha={label.sha}
+        >
+          <title>{label.hidden.join('\n')}</title>
+          <rect x="0.5" y="0.5" width="25" height={height - 1} rx="2" />
+          <text x="13" y={height / 2} text-anchor="middle">
+            +{label.hidden.length}
+          </text>
+        </g>
+      )}
+      {label.subject && (
+        <text className={`canvas-subject${dim ? ' is-dim' : ''}`} x={label.subject.x} y={label.y}>
+          {label.subject.text}
+        </text>
+      )}
+    </>
+  );
+}
+
+interface LabelViewProps {
+  label: RefLabel;
+  node: LayoutNode;
+  dark: boolean;
+  dim: boolean;
+  height: number;
+}
+
+/* ---------- scene ---------- */
+
+interface SceneProps {
+  layout: GraphLayout;
+  labels: RefLabel[];
+  k: number;
+  anchorX: number;
+  anchorY: number;
+  width: number;
+  height: number;
+  dark: boolean;
+  headSha: string | null;
   selectedSha: string | null;
   compareA: string | null;
   compareB: string | null;
-  highlightedAuthor?: string | null;
-  labelMode?: LabelMode;
-  showTags?: boolean;
-  dark?: boolean;
-  palette?: GraphPalette;
-  onHover: (sha: string | null, x: number, y: number) => void;
-  onSelect: (sha: string, metaKey: boolean) => void;
-  onContextMenu: (sha: string, x: number, y: number) => void;
-  hasMore: boolean;
-  loadingMore: boolean;
-  onLoadMore: () => void;
-  onResetFilters?: () => void;
-  hasActiveFilters?: boolean;
-  onSizeChange: (size: { width: number; height: number }) => void;
-  focusToken: number;
-  focusTarget?: { sha: string; seq: number } | null;
-  fitToken: number;
-  fullscreen: boolean;
-  loadMoreStep?: number;
+  hoveredSha: string | null;
+  activeMatch: string | null;
+  tabStop: string | null;
+  isDim: ((node: LayoutNode) => boolean) | null;
+  searching: boolean;
+  bandFill: string;
+  bandLine: string;
 }
+
+/** Everything that moves with a pan. Panning alone never renders this again. */
+const Scene = memo(function Scene({
+  layout,
+  labels,
+  k,
+  anchorX,
+  anchorY,
+  width,
+  height,
+  dark,
+  headSha,
+  selectedSha,
+  compareA,
+  compareB,
+  hoveredSha,
+  activeMatch,
+  tabStop,
+  isDim,
+  searching,
+  bandFill,
+  bandLine,
+}: SceneProps) {
+  const ky = verticalScale(k);
+  const overview = k < OVERVIEW_ZOOM;
+  const r = nodeRadius(k);
+  const left = -anchorX - OVERSCAN;
+  const right = -anchorX + width + OVERSCAN;
+  const top = -anchorY - OVERSCAN;
+  const bottom = -anchorY + height + OVERSCAN;
+
+  const nodes = useMemo(() => {
+    const pinned = [headSha, tabStop, selectedSha, compareA, compareB, activeMatch, overview ? hoveredSha : null];
+    const shown = new Set<LayoutNode>();
+    if (!overview) {
+      for (const node of commitsBetween(layout, (left - 20) / k, (right + 20) / k)) {
+        if (node.y * ky > top - 20 && node.y * ky < bottom + 20) shown.add(node);
+      }
+    }
+    for (const sha of pinned) {
+      const node = sha ? layout.nodes.get(sha) : undefined;
+      if (node) shown.add(node);
+    }
+    return Array.from(shown);
+  }, [
+    layout,
+    k,
+    left,
+    right,
+    top,
+    bottom,
+    headSha,
+    tabStop,
+    selectedSha,
+    compareA,
+    compareB,
+    activeMatch,
+    overview && hoveredSha,
+  ]);
+
+  return (
+    <svg
+      className="network-svg"
+      style={{ left: -OVERSCAN, top: -OVERSCAN }}
+      width={width + OVERSCAN * 2}
+      height={height + OVERSCAN * 2}
+    >
+      <g transform={`translate(${anchorX + OVERSCAN} ${anchorY + OVERSCAN})`}>
+        {layout.mode === 'author' &&
+          layout.lanes.map((lane) => {
+            const y = (lane.yStart ?? 0) * ky;
+            const band = (lane.height ?? layout.laneHeight) * ky;
+            return (
+              <g key={lane.key}>
+                {lane.index % 2 === 1 && <rect x={left} y={y} width={right - left} height={band} fill={bandFill} />}
+                <line x1={left} x2={right} y1={y + band} y2={y + band} stroke={bandLine} />
+              </g>
+            );
+          })}
+        {layout.gaps.map((gap) => {
+          const x = Math.round(((gap.minX + gap.maxX) / 2) * k) + 0.5;
+          if (overview || x < left || x > right) return null;
+          return <line key={gap.minX} className="canvas-break" x1={x} x2={x} y1={top} y2={bottom} />;
+        })}
+        <g className="canvas-edges" transform={`scale(${k} ${ky})`}>
+          <EdgeLayer
+            layout={layout}
+            dark={dark}
+            isDim={isDim}
+            dimAll={searching}
+            overview={overview}
+            faint={k < 0.12}
+            // The overview draws the whole history once, so zooming there only changes the scale.
+            minX={overview ? -Infinity : left / k}
+            maxX={overview ? Infinity : right / k}
+            minY={overview ? -Infinity : top / ky}
+            maxY={overview ? Infinity : bottom / ky}
+          />
+        </g>
+        {k >= SUBJECT_ZOOM &&
+          nodes.map((node) => {
+            if (isDim?.(node)) return null;
+            if (labels.some((label) => label.sha === node.sha && label.subject)) return null;
+            const room = subjectRoom(layout, node, k);
+            const text = room >= 48 ? fitText(node.subject, room, measureText) : '';
+            return (
+              text && (
+                <text key={node.sha} className="canvas-subject" x={node.x * k + r + 3} y={node.y * ky + 10}>
+                  {text}
+                </text>
+              )
+            );
+          })}
+        {nodes.map((node) => (
+          <CommitNode
+            key={node.sha}
+            node={node}
+            x={node.x * k}
+            y={node.y * ky}
+            r={overview ? 4 : r}
+            dark={dark}
+            head={node.sha === headSha}
+            dim={isDim !== null && isDim(node) && node.sha !== selectedSha}
+            selected={node.sha === selectedSha}
+            compare={node.sha === compareA ? 'A' : node.sha === compareB ? 'B' : null}
+            hovered={node.sha === hoveredSha}
+            match={node.sha === activeMatch}
+            tabStop={node.sha === tabStop}
+            detailed={k >= 0.75}
+          />
+        ))}
+        {labels.map((label) => {
+          if (label.x > right || label.x + label.width + 300 < left) return null;
+          if (label.y < top - 20 || label.y > bottom + 20) return null;
+          return (
+            <RefLabelView
+              key={label.sha}
+              label={label}
+              node={layout.nodes.get(label.sha)!}
+              dark={dark}
+              dim={isDim?.(layout.nodes.get(label.sha)!) ?? false}
+              height={labelHeight(k)}
+            />
+          );
+        })}
+      </g>
+    </svg>
+  );
+});
+
+function RailNames({
+  layout,
+  names,
+  viewport,
+  dark,
+  currentBranch,
+  forecasts,
+}: {
+  layout: GraphLayout;
+  names: RailName[];
+  viewport: Viewport;
+  dark: boolean;
+  currentBranch: string | null;
+  forecasts: Record<string, BranchForecast>;
+}) {
+  const ky = verticalScale(viewport.k);
+  const height = labelHeight(viewport.k);
+  return (
+    <svg className="canvas-names">
+      {names.map(({ segment, x, y, width, text }) => {
+        const node = layout.nodes.get(segment.sha);
+        const name = segment.label!;
+        const forecast = segment.inferred ? undefined : forecasts[name];
+        const conflictFiles = forecast?.status === 'conflict' ? forecast.files : null;
+        return (
+          <Chip
+            key={`${segment.sha}`}
+            className={segment.inferred ? 'is-inferred' : ''}
+            chip={{
+              name,
+              kind: node?.refKinds?.[name] ?? 'local',
+              text,
+              width: width + (conflictFiles ? 14 : 0),
+              current: !segment.inferred && name === currentBranch,
+              conflictFiles,
+            }}
+            sha={segment.sha}
+            x={x + viewport.x}
+            y={y + viewport.y}
+            height={height}
+            color={dark ? segment.color : segment.colorLight}
+          />
+        );
+      })}
+      {layout.mode === 'author' &&
+        layout.lanes.map((lane) => {
+          const text = fitText(lane.name, 150, measureText);
+          return (
+            <g
+              key={lane.key}
+              className="canvas-chip is-lane"
+              transform={`translate(4 ${Math.round((lane.yStart ?? 0) * ky + viewport.y) + 2})`}
+            >
+              <title>{lane.name}</title>
+              <rect width={Math.ceil(measureText(text)) + 12} height={height} />
+              <rect
+                className="canvas-chip-line"
+                style={{ fill: dark ? lane.color : lane.colorLight }}
+                width="2.5"
+                height={height}
+                rx="1"
+              />
+              <text x="7" y={height / 2}>
+                {text}
+              </text>
+            </g>
+          );
+        })}
+    </svg>
+  );
+}
+
+/** Width of the date held at the left end of the axis. */
+const AXIS_NOW_WIDTH = 92;
+/** Width of the button before it. */
+const AXIS_MORE_WIDTH = 126;
+
+const AxisTicks = memo(function AxisTicks({ ticks, offset }: { ticks: AxisTick[]; offset: number }) {
+  return (
+    <>
+      {ticks.map((tick) => (
+        <span
+          key={`${tick.kind}${tick.x}`}
+          className={`canvas-axis-${tick.kind}`}
+          style={{ left: `${Math.round(tick.x + offset)}px` }}
+          title={tick.kind === 'gap' ? `No commits for ${axisText(tick)}` : formatDay(tick.date)}
+        >
+          {axisText(tick)}
+        </span>
+      ))}
+    </>
+  );
+});
+
+/* ---------- canvas ---------- */
 
 export const NetworkCanvas = memo(function NetworkCanvas({
   layout,
   viewport,
   onViewportChange,
+  onSizeChange,
+  commits,
+  headSha,
+  currentBranch,
   selectedSha,
   compareA,
   compareB,
-  highlightedAuthor = null,
-  labelMode = 'on',
-  showTags = true,
-  dark = true,
-  palette: customPalette,
-  onHover,
+  hoveredSha,
+  matches,
+  activeMatch,
+  reveal,
+  forecasts,
+  highlightedAuthor,
+  dark,
+  palette,
+  showTags,
   onSelect,
-  onContextMenu,
+  onOpenDetails,
+  onHover,
+  onMenu,
   hasMore,
   loadingMore,
   onLoadMore,
-  onResetFilters,
-  hasActiveFilters = false,
-  onSizeChange,
-  focusToken,
-  focusTarget = null,
-  fitToken = 0,
-  fullscreen,
-  loadMoreStep = 250,
+  fitToken,
+  latestToken,
 }: NetworkCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const [size, setSize] = useState({ width: 900, height: 600 });
+  const [size, setSize] = useState<Size>({ width: 900, height: 600 });
+  const [measured, setMeasured] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [hoveredSha, setHoveredSha] = useState<string | null>(null);
+  const [focusedSha, setFocusedSha] = useState<string | null>(null);
+  const [tipSha, setTipSha] = useState<string | null>(null);
 
-  const palette = customPalette ?? getGraphPalette(dark);
-  const didInitialFitRef = useRef(false);
-  const lastLayoutKeyRef = useRef('');
-  const lastFullscreenRef = useRef(fullscreen);
-  const lastFocusTokenRef = useRef(focusToken);
-  const lastFocusTargetSeqRef = useRef(0);
+  // Several input events can arrive before the parent renders again, so they build on this copy.
+  const live = useRef(viewport);
+  const untouched = viewport.x === 0 && viewport.y === 0 && viewport.k === 1;
+  /** Keeps the view on the newest commits, or fitted, through resizes and reloads until the user moves it. */
+  const follow = useRef<'latest' | 'fit' | null>(untouched ? 'latest' : null);
+  const rendered = useRef(viewport);
+  if (rendered.current !== viewport) {
+    // The minimap moved the view.
+    if (!same(live.current, viewport)) follow.current = null;
+    rendered.current = viewport;
+    live.current = viewport;
+  }
 
-  const applyFit = useCallback(() => {
-    const padding = 48;
-    const k = clamp(
-      Math.min((size.width - padding * 2) / (layout.width || 1), (size.height - padding * 2) / (layout.height || 1)),
-      0.2,
-      2.2,
-    );
-    onViewportChange({
-      x: (size.width - (layout.width || 1) * k) / 2,
-      y: Math.max(18, (size.height - (layout.height || 1) * k) / 2),
-      k,
-    });
-  }, [layout, size, onViewportChange]);
+  const move = useCallback(
+    (next: Viewport, following: 'latest' | 'fit' | null = null) => {
+      follow.current = following;
+      const clamped = clampViewport(next, layout, size);
+      if (same(clamped, live.current)) return;
+      live.current = clamped;
+      onViewportChange(clamped);
+    },
+    [layout, size, onViewportChange],
+  );
 
-  useEffect(() => {
+  const goTo = useCallback(
+    (target: 'latest' | 'fit') => {
+      if (layout.nodes.size === 0) return;
+      move(target === 'fit' ? fitViewport(layout, size) : latestViewport(layout, size, headSha), target);
+    },
+    [layout, size, headSha, move],
+  );
+
+  const show = useCallback(
+    (sha: string, ifHidden: boolean) => {
+      const node = layout.nodes.get(sha);
+      if (!node) return;
+      const { x, y, k } = live.current;
+      const sx = node.x * k + x;
+      const sy = node.y * verticalScale(k) + y;
+      const near = (
+        value: number,
+        low: number,
+        high: number,
+        length: number,
+        marginLow: number,
+        marginHigh: number,
+      ) => {
+        if (value >= low && value <= high) return ifHidden ? 0 : length / 2 - value;
+        // A short hop keeps the surroundings in place; a long jump centers the commit.
+        if (value < low - length / 2 || value > high + length / 2) return length / 2 - value;
+        return value < low ? low + marginLow - value : high - marginHigh - value;
+      };
+      const dx = near(sx, 20, size.width - 20, size.width, 80, 120);
+      const dy = near(sy, 26, size.height - 20, size.height, 16, 32);
+      if (dx !== 0 || dy !== 0) move({ x: x + dx, y: y + dy, k });
+    },
+    [layout, size, move],
+  );
+
+  useLayoutEffect(() => {
     const element = containerRef.current;
     if (!element) return;
     const update = () => {
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) setSize({ width: rect.width, height: rect.height });
+      const { width, height } = element.getBoundingClientRect();
+      if (width <= 0 || height <= 0) return;
+      setMeasured(true);
+      setSize((old) => (old.width === width && old.height === height ? old : { width, height }));
     };
     update();
     const observer = new ResizeObserver(update);
@@ -103,593 +690,464 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    onSizeChange(size);
-  }, [size, onSizeChange]);
+  useEffect(() => onSizeChange(size), [size, onSizeChange]);
 
-  useEffect(() => {
-    if (fitToken === 0) return;
-    if (layout.nodes.size === 0) return;
-    didInitialFitRef.current = true;
-    applyFit();
-  }, [fitToken]);
-
-  useEffect(() => {
-    if (size.width === 0 || size.height === 0) return;
-    if (layout.nodes.size === 0) return;
-    const layoutKey = layout.mode;
-    const modeChanged = lastLayoutKeyRef.current !== '' && lastLayoutKeyRef.current !== layoutKey;
-    const fullscreenChanged = lastFullscreenRef.current !== fullscreen;
-    lastLayoutKeyRef.current = layoutKey;
-    lastFullscreenRef.current = fullscreen;
-
-    if (!didInitialFitRef.current || modeChanged || fullscreenChanged) {
-      didInitialFitRef.current = true;
-      const timer = window.setTimeout(() => applyFit(), 60);
-      return () => window.clearTimeout(timer);
+  const previous = useRef({ layout, size });
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { layout, size };
+    if (!measured || layout.nodes.size === 0) return;
+    if (follow.current) {
+      goTo(follow.current);
+      return;
     }
-    return undefined;
-  }, [fullscreen, layout.mode, layout.nodes.size, size, applyFit]);
-
-  const clampViewport = useCallback(
-    (next: Viewport): Viewport => clampViewportToBounds(next, { width: layout.width, height: layout.height }, size, 48),
-    [layout.width, layout.height, size],
-  );
-
-  useEffect(() => {
-    if (focusToken === 0 || focusToken === lastFocusTokenRef.current) return;
-    lastFocusTokenRef.current = focusToken;
-    const nodes = Array.from(layout.nodes.values());
-    if (nodes.length === 0) return;
-    const latest = nodes.reduce((best, node) => (node.date >= best.date ? node : best));
-    const k = 1;
-    const x = size.width - 140 - latest.x;
-    const y = size.height / 2 - latest.y;
-    onViewportChange(clampViewport({ x, y, k }));
-  }, [focusToken]);
-
-  useEffect(() => {
-    if (!focusTarget || focusTarget.seq === lastFocusTargetSeqRef.current) return;
-    lastFocusTargetSeqRef.current = focusTarget.seq;
-    const node = layout.nodes.get(focusTarget.sha);
-    if (!node) return;
-    const k = Math.max(viewport.k, 1);
-    const x = size.width / 2 - node.x * k;
-    const y = size.height / 2 - node.y * k;
-    onViewportChange(clampViewport({ x, y, k }));
-  }, [focusTarget]);
-
-  const visible = useMemo(
-    () => ({
-      x: -viewport.x / viewport.k,
-      y: -viewport.y / viewport.k,
-      width: size.width / viewport.k,
-      height: size.height / viewport.k,
-    }),
-    [viewport, size],
-  );
-
-  const isVisible = useCallback(
-    (node: LayoutNode) =>
-      node.x + 80 >= visible.x &&
-      node.x - 80 <= visible.x + visible.width &&
-      node.y + 220 >= visible.y &&
-      node.y - 220 <= visible.y + visible.height,
-    [visible],
-  );
-
-  const visibleNodes = useMemo(() => Array.from(layout.nodes.values()).filter(isVisible), [layout, isVisible]);
-
-  // AABB intersection ensures long straight/merge/fork edges stay visible even when both endpoints are offscreen.
-  const visibleEdges = useMemo(() => {
-    const visLeft = visible.x - 32;
-    const visRight = visible.x + visible.width + 32;
-    const visTop = visible.y - 32;
-    const visBottom = visible.y + visible.height + 32;
-    return layout.edges.filter((edge) => {
-      const from = layout.nodes.get(edge.from);
-      const to = layout.nodes.get(edge.to);
-      if (!from || !to) return false;
-      const minX = Math.min(from.x, to.x);
-      const maxX = Math.max(from.x, to.x);
-      const minY = Math.min(from.y, to.y);
-      const maxY = Math.max(from.y, to.y);
-      return maxX >= visLeft && minX <= visRight && maxY >= visTop && minY <= visBottom;
-    });
-  }, [layout, visible]);
-
-  const markerIds = useMemo(() => {
-    const ids = new Map<string, number>();
-    for (const edge of layout.edges) {
-      const color = dark ? edge.color : edge.colorLight;
-      if (!ids.has(color)) ids.set(color, ids.size);
+    let next = live.current;
+    const ky = verticalScale(next.k);
+    if (before.layout !== layout) {
+      // Older commits are added on the left. Hold on to a commit near the center so that nothing jumps.
+      const centerX = (before.size.width / 2 - next.x) / next.k;
+      const centerY = (before.size.height / 2 - next.y) / ky;
+      let anchor: LayoutNode | undefined;
+      let distance = Infinity;
+      for (const node of before.layout.nodes.values()) {
+        const d = Math.hypot(node.x - centerX, node.y - centerY);
+        if (d < distance && layout.nodes.has(node.sha)) [anchor, distance] = [node, d];
+      }
+      if (!anchor) {
+        goTo('latest');
+        return;
+      }
+      const moved = layout.nodes.get(anchor.sha)!;
+      next = { x: next.x + (anchor.x - moved.x) * next.k, y: next.y + (anchor.y - moved.y) * ky, k: next.k };
     }
-    return ids;
-  }, [layout, dark]);
+    const selected = selectedSha ? before.layout.nodes.get(selectedSha) : undefined;
+    const sx = selected ? selected.x * live.current.k + live.current.x : -1;
+    const sy = selected ? selected.y * ky + live.current.y : -1;
+    move(next);
+    // Opening the details panel shrinks the graph. Do not let it cover the commit it describes.
+    if (selected && sx >= 0 && sy >= 0 && sx <= before.size.width && sy <= before.size.height) show(selected.sha, true);
+  }, [layout, size, measured]);
 
-  const showInitials = viewport.k >= 0.72;
+  const tokens = useRef({ fitToken, latestToken });
+  useEffect(() => {
+    if (tokens.current.fitToken !== fitToken) goTo('fit');
+    if (tokens.current.latestToken !== latestToken) goTo('latest');
+    tokens.current = { fitToken, latestToken };
+  }, [fitToken, latestToken]);
+
+  // A request left over from before this view was opened counts only if it is still the selection.
+  const revealed = useRef(reveal && reveal.sha !== selectedSha ? reveal.seq : null);
+  useLayoutEffect(() => {
+    if (!reveal || reveal.seq === revealed.current || !layout.nodes.has(reveal.sha)) return;
+    revealed.current = reveal.seq;
+    show(reveal.sha, reveal.ifHidden);
+  }, [reveal, layout]);
+
+  const zoomAt = useCallback(
+    (factor: number, px = size.width / 2, py = size.height / 2) => {
+      const { x, y, k: old } = live.current;
+      const { k } = clampViewport({ x, y, k: old * factor }, layout, size);
+      const worldX = (px - x) / old;
+      const worldY = (py - y) / verticalScale(old);
+      move({ x: px - worldX * k, y: py - worldY * verticalScale(k), k });
+    },
+    [layout, size, move],
+  );
+
+  /* ---------- pointer ---------- */
+
+  const drag = useRef<{ x: number; y: number; from: Viewport; active: boolean } | null>(null);
+  const dragged = useRef(false);
+
+  const commitUnder = (event: MouseEvent): string | null => {
+    const target = event.target as Element;
+    const owner = target.closest?.('[data-node], [data-sha]');
+    if (owner) return owner.getAttribute('data-node') ?? owner.getAttribute('data-sha');
+    if (target.closest?.('.canvas-tools')) return null;
+    const rect = containerRef.current!.getBoundingClientRect();
+    const { x, y, k } = live.current;
+    const hit = commitAt(layout, k, event.clientX - rect.left - x, event.clientY - rect.top - y, nodeRadius(k) + 5);
+    return hit?.sha ?? null;
+  };
 
   const handlePointerDown = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
-    const target = event.target as Element;
-    if (target.closest('[data-node], .canvas-tools, .canvas-footer, button')) return;
-    dragRef.current = {
-      startX: event.clientX,
-      startY: event.clientY,
-      origX: viewport.x,
-      origY: viewport.y,
-    };
-    setDragging(true);
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Fall through to coordinate deltas; capture is an optimisation.
-    }
+    dragged.current = false;
+    if (event.button > 1 || (event.target as Element).closest('.canvas-tools')) return;
+    drag.current = { x: event.clientX, y: event.clientY, from: live.current, active: false };
   };
 
   const handlePointerMove = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    onViewportChange(
-      clampViewport({
-        x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
-        y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
-        k: viewport.k,
-      }),
-    );
+    const start = drag.current;
+    if (!start) {
+      const sha = commitUnder(event);
+      if (sha !== hoveredSha) onHover(sha);
+      if (sha !== tipSha) setTipSha(null);
+      return;
+    }
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (!start.active) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      start.active = true;
+      dragged.current = true;
+      setDragging(true);
+      setTipSha(null);
+      try {
+        // Capturing earlier would send the click of a plain press to this element instead of the commit.
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Without capture the drag still works inside the canvas.
+      }
+    }
+    move({ x: start.from.x + dx, y: start.from.y + dy, k: live.current.k });
   };
 
   const endDrag = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
+    if (!drag.current) return;
+    drag.current = null;
     setDragging(false);
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
-      // Ignore releases for pointers that were never captured.
+      // The pointer was never captured.
     }
   };
 
   const handleWheel = (event: JSX.TargetedWheelEvent<HTMLDivElement>) => {
     event.preventDefault();
-    const element = containerRef.current;
-    if (!element) return;
-    const rect = element.getBoundingClientRect();
-    const px = event.clientX - rect.left;
-    const py = event.clientY - rect.top;
-    const factor = Math.exp(-event.deltaY * 0.0015);
-    const k = clamp(viewport.k * factor, 0.2, 4);
-    const worldX = (px - viewport.x) / viewport.k;
-    const worldY = (py - viewport.y) / viewport.k;
-    onViewportChange(clampViewport({ x: px - worldX * k, y: py - worldY * k, k }));
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.height : 1;
+    let dx = event.deltaX * unit;
+    let dy = event.deltaY * unit;
+    if (event.ctrlKey || event.metaKey) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      // Pinches arrive as many small steps, wheel notches as one of about 100.
+      const speed = Math.abs(dy) < 40 ? 0.01 : 0.0022;
+      zoomAt(Math.exp(-dy * speed), event.clientX - rect.left, event.clientY - rect.top);
+      return;
+    }
+    const fitsVertically = layout.height * verticalScale(live.current.k) <= size.height;
+    if (dx === 0 && (event.shiftKey || fitsVertically)) [dx, dy] = [dy, 0];
+    const { x, y, k } = live.current;
+    move({ x: x - dx, y: y - dy, k });
   };
 
-  const zoomAt = (factor: number) => {
-    const k = clamp(viewport.k * factor, 0.2, 4);
-    const cx = size.width / 2;
-    const cy = size.height / 2;
-    const worldX = (cx - viewport.x) / viewport.k;
-    const worldY = (cy - viewport.y) / viewport.k;
-    onViewportChange(clampViewport({ x: cx - worldX * k, y: cy - worldY * k, k }));
+  const handleClick = (event: JSX.TargetedMouseEvent<HTMLDivElement>) => {
+    if (dragged.current) return;
+    const sha = commitUnder(event);
+    if (!sha) return;
+    onSelect(sha, event.ctrlKey || event.metaKey);
+    focusCommit(sha);
   };
 
-  const guideX1 = visible.x - 100;
-  const guideX2 = visible.x + visible.width + 100;
+  const commitBySha = useMemo(() => new Map(commits.map((commit) => [commit.sha, commit])), [commits]);
+  const menuKeyAt = useRef(-Infinity);
+
+  const handleContextMenu = (event: JSX.TargetedMouseEvent<HTMLDivElement>) => {
+    const chip = (event.target as Element).closest?.('[data-ref]');
+    const sha = commitUnder(event);
+    const commit = sha ? commitBySha.get(sha) : undefined;
+    event.preventDefault();
+    // Browsers follow the menu key with an event of their own.
+    if (performance.now() - menuKeyAt.current < 400) return;
+    if (!commit) return;
+    setTipSha(null);
+    const name = chip?.getAttribute('data-ref');
+    const kind = chip?.getAttribute('data-kind');
+    if (name && commit.refs.includes(name) && (kind === 'local' || kind === 'remote' || kind === 'tag')) {
+      onMenu({ type: 'ref', ref: { name, kind, sha: commit.sha }, commit }, event.clientX, event.clientY);
+    } else {
+      onMenu({ type: 'commit', commit }, event.clientX, event.clientY);
+    }
+  };
+
+  /* ---------- keyboard ---------- */
+
+  const newestSha = useMemo(() => commitsByColumn(layout).at(-1)?.sha ?? null, [layout]);
+  const tabStop =
+    [focusedSha, selectedSha, headSha].find((sha): sha is string => sha !== null && layout.nodes.has(sha)) ?? newestSha;
+  /** A commit that gets focus as soon as it is drawn. */
+  const pendingFocus = useRef<string | null>(null);
+
+  const focusNode = (sha: string): boolean => {
+    const element = containerRef.current?.querySelector<SVGElement>(`g[data-node="${sha}"]`);
+    element?.focus({ preventScroll: true });
+    return element != null;
+  };
+
+  const focusCommit = (sha: string) => {
+    setFocusedSha(sha);
+    pendingFocus.current = focusNode(sha) ? null : sha;
+  };
+
+  useLayoutEffect(() => {
+    if (pendingFocus.current && focusNode(pendingFocus.current)) pendingFocus.current = null;
+  });
+
+  useEffect(() => setFocusedSha(selectedSha), [selectedSha]);
+
+  const childrenBySha = useMemo(() => {
+    const map = new Map<string, Commit[]>();
+    for (const commit of commits) {
+      for (const parent of commit.parents) {
+        const list = map.get(parent);
+        if (list) list.push(commit);
+        else map.set(parent, [commit]);
+      }
+    }
+    return map;
+  }, [commits]);
+
+  const neighbour = (node: LayoutNode, key: string): LayoutNode | null | undefined => {
+    const shown = (list: Commit[]) =>
+      list.map((commit) => layout.nodes.get(commit.sha)).filter((item): item is LayoutNode => item !== undefined);
+    switch (key) {
+      case 'ArrowLeft':
+        return commitBySha
+          .get(node.sha)
+          ?.parents.map((sha) => layout.nodes.get(sha))
+          .find((item) => item !== undefined);
+      case 'ArrowRight': {
+        const children = shown(childrenBySha.get(node.sha) ?? []).sort((a, b) => a.x - b.x);
+        return children.find((child) => child.y === node.y) ?? children[0];
+      }
+      case 'ArrowUp':
+        return commitOnNextRail(layout, node, -1);
+      case 'ArrowDown':
+        return commitOnNextRail(layout, node, 1);
+      case 'Home':
+        return commitsByColumn(layout)[0];
+      default:
+        return commitsByColumn(layout).at(-1);
+    }
+  };
+
+  const handleKeyDown = (event: JSX.TargetedKeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const sha = (event.target as Element).closest?.('[data-node]')?.getAttribute('data-node');
+    const node = sha ? layout.nodes.get(sha) : undefined;
+    const used = () => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const centerOnNode = (factor: number) => {
+      if (!node) return zoomAt(factor);
+      const { x, y, k } = live.current;
+      zoomAt(factor, clamp(node.x * k + x, 0, size.width), clamp(node.y * verticalScale(k) + y, 0, size.height));
+    };
+    if (event.key === '+' || event.key === '=') {
+      used();
+      centerOnNode(1.25);
+      return;
+    }
+    if (event.key === '-') {
+      used();
+      centerOnNode(1 / 1.25);
+      return;
+    }
+    if (event.key === '0') {
+      used();
+      centerOnNode(1 / live.current.k);
+      return;
+    }
+    if (!node) return;
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      const commit = commitBySha.get(node.sha);
+      if (!commit) return;
+      used();
+      menuKeyAt.current = performance.now();
+      const rect = containerRef.current!.getBoundingClientRect();
+      const { x, y, k } = live.current;
+      onMenu(
+        { type: 'commit', commit },
+        rect.left + clamp(node.x * k + x, 0, size.width),
+        rect.top + clamp(node.y * verticalScale(k) + y + nodeRadius(k), 0, size.height),
+      );
+      return;
+    }
+    if (event.shiftKey) return;
+    if (event.key === 'Enter') {
+      used();
+      onOpenDetails(node.sha);
+    } else if (event.key === ' ') {
+      used();
+      onSelect(node.sha, true);
+    } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+      used();
+      const next = neighbour(node, event.key);
+      if (!next || next === node) return;
+      show(next.sha, true);
+      focusCommit(next.sha);
+      onSelect(next.sha, false);
+    }
+  };
+
+  /* ---------- drawing ---------- */
+
+  useEffect(() => {
+    if (!hoveredSha || dragging) return;
+    // Hovering in the list also sets hoveredSha; the card belongs to this pane's own pointer.
+    if (!containerRef.current?.matches(':hover')) return;
+    const timer = window.setTimeout(() => setTipSha(hoveredSha), 350);
+    return () => window.clearTimeout(timer);
+  }, [hoveredSha, dragging]);
+
+  const isDim = useMemo(() => {
+    if (!matches && highlightedAuthor === null) return null;
+    return (node: LayoutNode) =>
+      (matches !== null && !matches.has(node.sha)) ||
+      (highlightedAuthor !== null && node.laneKey !== highlightedAuthor);
+  }, [matches, highlightedAuthor]);
+
+  const { k } = viewport;
+  const labels = useMemo(
+    () => placeRefLabels(layout, { k, headSha, currentBranch, showTags, forecasts, measure: measureText }),
+    [layout, k, headSha, currentBranch, showTags, forecasts],
+  );
+  const names = placeRailNames(layout, labels, { k, left: -viewport.x, right: size.width - viewport.x }, measureText);
+
+  const anchorX = Math.round(viewport.x / ANCHOR_STEP) * ANCHOR_STEP;
+  const anchorY = Math.round(viewport.y / ANCHOR_STEP) * ANCHOR_STEP;
+
+  const ticks = useMemo(() => buildTimeAxis(layout, k), [layout, k]);
+  const firstDate = useMemo(() => {
+    const visible = viewport.x < 0 ? commitsBetween(layout, -viewport.x / k, Infinity)[0] : undefined;
+    return visible ? formatDay(visible.date) : null;
+  }, [layout, viewport.x, k]);
+  const axisLead = hasMore ? AXIS_MORE_WIDTH : 0;
+  const axisStart = firstDate ? axisLead + AXIS_NOW_WIDTH : hasMore ? axisLead : -200;
+  const firstTick = ticks.findIndex((tick) => tick.x - (tick.kind === 'gap' ? 48 : 0) + viewport.x >= axisStart);
+  const lastTick = ticks.findIndex((tick) => tick.x + viewport.x > size.width);
+  const shownTicks = useMemo(
+    () => (firstTick < 0 ? [] : ticks.slice(firstTick, lastTick < 0 ? undefined : lastTick)),
+    [ticks, firstTick, lastTick],
+  );
+
+  const tipNode = tipSha && tipSha === hoveredSha && !dragging ? layout.nodes.get(tipSha) : undefined;
+  const tipX = tipNode ? tipNode.x * k + viewport.x : 0;
+  const tipY = tipNode ? tipNode.y * verticalScale(k) + viewport.y : 0;
+
+  const colors = {
+    '--graph-selected': palette.selectedRing,
+    '--graph-compare': palette.compareRing,
+    '--graph-warning': palette.yellow,
+    '--graph-tag-bg': palette.tagBg,
+    '--graph-tag-line': palette.tagStroke,
+    '--graph-tag-fg': palette.tagFg,
+  } as JSX.CSSProperties;
 
   return (
-    <div className="canvas-scroll">
+    <div className="canvas-scroll" style={colors}>
+      <div className="canvas-axis">
+        <div
+          className="canvas-axis-track"
+          aria-hidden="true"
+          style={{ transform: `translateX(${viewport.x - anchorX}px)` }}
+        >
+          <AxisTicks ticks={shownTicks} offset={anchorX} />
+        </div>
+        <div className="canvas-axis-lead">
+          {hasMore && (
+            <button type="button" style={{ width: `${AXIS_MORE_WIDTH}px` }} onClick={onLoadMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Load older commits'}
+            </button>
+          )}
+          {firstDate && (
+            <span className="canvas-axis-now" aria-hidden="true">
+              {firstDate}
+            </span>
+          )}
+        </div>
+      </div>
       <div
         ref={containerRef}
-        className="canvas-viewport"
+        className={`canvas-viewport${dragging ? ' is-dragging' : ''}`}
+        role="application"
+        aria-label="Commit network. Arrow keys move between commits."
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
+        onPointerLeave={() => hoveredSha && !drag.current && onHover(null)}
         onWheel={handleWheel}
-        style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+        onClick={handleClick}
+        onDblClick={(event) => {
+          const sha = commitUnder(event);
+          if (sha) onOpenDetails(sha);
+        }}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
+        onFocusIn={(event) => {
+          const sha = (event.target as Element).getAttribute('data-node');
+          if (!sha) return;
+          setFocusedSha(sha);
+          show(sha, true);
+        }}
       >
-        <svg
-          width={size.width}
-          height={size.height}
-          viewBox={`${visible.x} ${visible.y} ${visible.width} ${visible.height}`}
-          className="network-svg"
-          font-family={GRAPH_FONT_FAMILY}
-          role="img"
-          aria-label="Git commit network graph"
-        >
-          <defs>
-            {Array.from(markerIds.entries()).map(([color, index]) => (
-              <marker
-                key={color}
-                id={`arrow-${index}`}
-                viewBox="0 0 8 8"
-                refX="7"
-                refY="4"
-                markerWidth="8"
-                markerHeight="8"
-                markerUnits="userSpaceOnUse"
-                orient="auto"
-              >
-                <path d="M 0 1 L 7 4 L 0 7 z" fill={color} />
-              </marker>
-            ))}
-          </defs>
-
-          {layout.mode === 'author'
-            ? layout.lanes.map((lane) => {
-                const yStart = lane.yStart ?? lane.index * layout.laneHeight;
-                const bandH = lane.height ?? layout.laneHeight;
-                return (
-                  <g key={`band-${lane.key}`}>
-                    {lane.index % 2 === 1 && (
-                      <rect x={guideX1} y={yStart} width={guideX2 - guideX1} height={bandH} fill={palette.bandEven} />
-                    )}
-                    <line
-                      x1={guideX1}
-                      y1={yStart + bandH}
-                      x2={guideX2}
-                      y2={yStart + bandH}
-                      stroke={palette.railGuide}
-                      stroke-width="1"
-                    />
-                  </g>
-                );
-              })
-            : layout.rails.map((rail) => (
-                <line
-                  key={`rail-${rail.index}`}
-                  x1={guideX1}
-                  y1={rail.y}
-                  x2={guideX2}
-                  y2={rail.y}
-                  stroke={palette.railGuide}
-                  stroke-width="1"
-                  stroke-dasharray="2 6"
-                />
-              ))}
-
-          {visibleEdges.map((edge) => {
-            const color = dark ? edge.color : edge.colorLight;
-            const index = markerIds.get(color) ?? 0;
-            const fromNode = layout.nodes.get(edge.from);
-            const toNode = layout.nodes.get(edge.to);
-            const edgeDimmed =
-              highlightedAuthor !== null &&
-              fromNode?.laneKey !== highlightedAuthor &&
-              toNode?.laneKey !== highlightedAuthor;
-            return (
-              <path
-                key={`${edge.from}-${edge.to}-${index}`}
-                d={edge.path}
-                fill="none"
-                stroke={color}
-                stroke-width={edge.kind === 'straight' ? 2 : 1.75}
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                opacity={edgeDimmed ? 0.14 : 0.88}
-                marker-end={`url(#arrow-${index})`}
-                style={{ transition: 'opacity 140ms ease' }}
-              />
-            );
-          })}
-
-          {visibleNodes.map((node) => {
-            const isSelected = selectedSha === node.sha;
-            const isCompare = node.sha === compareA || node.sha === compareB;
-            const isDimmed = highlightedAuthor !== null && node.laneKey !== highlightedAuthor;
-            const isHighlighted = highlightedAuthor !== null && node.laneKey === highlightedAuthor;
-            const authorColor = dark ? node.color : node.colorLight;
-            const railColor = dark ? node.railColor : node.railColorLight;
-            const ring = isSelected ? palette.selectedRing : isCompare ? palette.compareRing : null;
-            const useLargeNode = showInitials || isSelected || isCompare || isHighlighted;
-            const nodeRadius = useLargeNode ? 10 : 5.5;
-
-            return (
-              <g
-                key={node.sha}
-                data-node={node.sha}
-                transform={`translate(${node.x},${node.y})`}
-                opacity={isDimmed ? 0.18 : 1}
-                style={{ cursor: 'pointer', transition: 'opacity 140ms ease' }}
-                onMouseOver={(event) => {
-                  setHoveredSha(node.sha);
-                  onHover(node.sha, event.clientX, event.clientY);
-                }}
-                onMouseOut={() => {
-                  setHoveredSha(null);
-                  onHover(null, 0, 0);
-                }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSelect(node.sha, event.metaKey || event.ctrlKey);
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onContextMenu(node.sha, event.clientX, event.clientY);
-                }}
-              >
-                {ring && (
-                  <circle
-                    r={nodeRadius + 3.5}
-                    fill="none"
-                    stroke={ring}
-                    stroke-width="1.5"
-                    stroke-dasharray={isCompare && !isSelected ? '3 2' : undefined}
-                  />
-                )}
-
-                {useLargeNode ? (
-                  <>
-                    <circle
-                      r={nodeRadius}
-                      fill={palette.bg}
-                      stroke={authorColor}
-                      stroke-width={node.isMerge ? 2.5 : 1.75}
-                    />
-                    {node.isMerge && (
-                      <circle r={nodeRadius - 2.6} fill="none" stroke={authorColor} stroke-width="0.9" opacity="0.55" />
-                    )}
-                    <text
-                      x="0"
-                      y="0"
-                      text-anchor="middle"
-                      dominant-baseline="central"
-                      font-size="8"
-                      font-weight="600"
-                      fill={palette.fgStrong}
-                      pointer-events="none"
-                    >
-                      {initials(node.authorName)}
-                    </text>
-                  </>
-                ) : (
-                  <circle
-                    r={nodeRadius}
-                    fill={node.isMerge ? palette.bg : authorColor}
-                    stroke={node.isMerge ? authorColor : palette.bg}
-                    stroke-width={node.isMerge ? 2 : 1.5}
-                  />
-                )}
-
-                {(() => {
-                  const displayRefs = showTags ? node.refs : node.refs.filter((ref) => node.refKinds?.[ref] !== 'tag');
-                  if (displayRefs.length === 0 || labelMode === 'off') return null;
-
-                  const hangUp = layout.mode === 'branch' && node.railIndex === 0;
-
-                  if (labelMode === 'hover') {
-                    const hasTag = displayRefs.some((ref) => node.refKinds?.[ref] === 'tag');
-                    const pipY = hangUp ? -(nodeRadius + 6) : nodeRadius + 6;
-                    return (
-                      <g>
-                        {hasTag ? (
-                          <path
-                            d={`M 0 ${pipY - 3} L 3 ${pipY} L 0 ${pipY + 3} L -3 ${pipY} Z`}
-                            fill={palette.tagStroke}
-                          />
-                        ) : (
-                          <circle cx="0" cy={pipY} r="2.75" fill={railColor} />
-                        )}
-                      </g>
-                    );
-                  }
-
-                  return (
-                    <>
-                      {displayRefs.slice(0, 2).map((ref, index) => {
-                        const isTag = node.refKinds?.[ref] === 'tag';
-                        const { display, pillLength } = estimateBadgeLength(ref);
-                        const offsetX = displayRefs.length > 1 ? (index === 0 ? -11 : 11) : 0;
-                        const fill = isTag ? palette.tagBg : palette.badgeBg;
-                        const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
-                        const fg = isTag ? palette.tagFg : palette.badgeFg;
-
-                        if (hangUp) {
-                          const anchorY = -(nodeRadius + 6);
-                          const midY = -(pillLength / 2);
-                          return (
-                            <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${anchorY})`}>
-                              <title>{isTag ? `Tag: ${ref}` : ref}</title>
-                              <line x1="0" y1="6" x2="0" y2="0" stroke={isTag ? stroke : railColor} stroke-width="1" />
-                              <rect
-                                x="-8"
-                                y={-pillLength}
-                                width="16"
-                                height={pillLength}
-                                rx="4"
-                                fill={fill}
-                                stroke={stroke}
-                                stroke-width="1"
-                              />
-                              <text
-                                x="0"
-                                y={midY}
-                                text-anchor="middle"
-                                dominant-baseline="central"
-                                font-size="9"
-                                font-weight="500"
-                                fill={fg}
-                                transform={`rotate(90, 0, ${midY})`}
-                                pointer-events="none"
-                              >
-                                {display}
-                              </text>
-                            </g>
-                          );
-                        }
-
-                        const topY = nodeRadius + 6;
-                        return (
-                          <g key={`${ref}-${index}`} transform={`translate(${offsetX}, ${topY})`}>
-                            <title>{isTag ? `Tag: ${ref}` : ref}</title>
-                            <line x1="0" y1="-6" x2="0" y2="0" stroke={isTag ? stroke : railColor} stroke-width="1" />
-                            <rect
-                              x="-8"
-                              y="0"
-                              width="16"
-                              height={pillLength}
-                              rx="4"
-                              fill={fill}
-                              stroke={stroke}
-                              stroke-width="1"
-                            />
-                            <text
-                              x="0"
-                              y={pillLength / 2}
-                              text-anchor="middle"
-                              dominant-baseline="central"
-                              font-size="9"
-                              font-weight="500"
-                              fill={fg}
-                              transform={`rotate(90, 0, ${pillLength / 2})`}
-                              pointer-events="none"
-                            >
-                              {display}
-                            </text>
-                          </g>
-                        );
-                      })}
-                      {displayRefs.length > 2 && (
-                        <g
-                          transform={`translate(0, ${
-                            hangUp
-                              ? -(
-                                  nodeRadius +
-                                  6 +
-                                  Math.max(...displayRefs.slice(0, 2).map((r) => estimateBadgeLength(r).pillLength)) +
-                                  18
-                                )
-                              : nodeRadius +
-                                6 +
-                                Math.max(...displayRefs.slice(0, 2).map((r) => estimateBadgeLength(r).pillLength)) +
-                                4
-                          })`}
-                        >
-                          <title>{displayRefs.slice(2).join(', ')}</title>
-                          <rect
-                            x="-10"
-                            y="0"
-                            width="20"
-                            height="14"
-                            rx="4"
-                            fill={palette.badgeBg}
-                            stroke={palette.badgeStroke}
-                          />
-                          <text
-                            x="0"
-                            y="7"
-                            text-anchor="middle"
-                            dominant-baseline="central"
-                            font-size="8.5"
-                            font-weight="500"
-                            fill={palette.badgeFg}
-                            pointer-events="none"
-                          >
-                            +{displayRefs.length - 2}
-                          </text>
-                        </g>
-                      )}
-                    </>
-                  );
-                })()}
-              </g>
-            );
-          })}
-
-          {labelMode === 'hover' &&
-            hoveredSha &&
-            (() => {
-              const node = layout.nodes.get(hoveredSha);
-              if (!node) return null;
-              const displayRefs = showTags ? node.refs : node.refs.filter((ref) => node.refKinds?.[ref] !== 'tag');
-              if (displayRefs.length === 0) return null;
-              const hangUp = layout.mode === 'branch' && node.railIndex === 0;
-              const nodeRadius = showInitials || selectedSha === node.sha ? 10 : 5.5;
-              return (
-                <g pointer-events="none">
-                  {displayRefs.slice(0, 4).map((ref, index) => {
-                    const isTag = node.refKinds?.[ref] === 'tag';
-                    const { display, pillLength } = estimateBadgeLength(ref);
-                    const rawX = node.x;
-                    const minX = visible.x + pillLength / 2 + 8;
-                    const maxX = visible.x + visible.width - pillLength / 2 - 8;
-                    const clampedX = minX <= maxX ? clamp(rawX, minX, maxX) : rawX;
-                    const rawY =
-                      node.y + (hangUp ? -(nodeRadius + 24) : nodeRadius + 18) + index * 20 * (hangUp ? -1 : 1);
-                    const minY = visible.y + 12;
-                    const maxY = visible.y + visible.height - 12;
-                    const clampedY = minY <= maxY ? clamp(rawY, minY, maxY) : rawY;
-                    const fill = isTag ? palette.tagBg : palette.badgeBg;
-                    const stroke = isTag ? palette.tagStroke : palette.badgeStroke;
-                    const fg = isTag ? palette.tagFg : palette.badgeFg;
-                    return (
-                      <g key={`hv-overlay-${ref}-${index}`} transform={`translate(${clampedX}, ${clampedY})`}>
-                        <rect
-                          x={-pillLength / 2}
-                          y="-9"
-                          width={pillLength}
-                          height="18"
-                          rx="4"
-                          fill={fill}
-                          stroke={stroke}
-                        />
-                        <text
-                          x="0"
-                          y="0"
-                          text-anchor="middle"
-                          dominant-baseline="central"
-                          font-size="9.5"
-                          font-weight="500"
-                          fill={fg}
-                        >
-                          {display}
-                        </text>
-                      </g>
-                    );
-                  })}
-                </g>
-              );
-            })()}
-        </svg>
-
         <div
-          className="canvas-tools"
-          role="group"
-          aria-label="Graph zoom"
-          onPointerDown={(event) => event.stopPropagation()}
+          className="canvas-world"
+          style={{ transform: `translate(${viewport.x - anchorX}px, ${viewport.y - anchorY}px)` }}
         >
+          <Scene
+            layout={layout}
+            labels={labels}
+            k={k}
+            anchorX={anchorX}
+            anchorY={anchorY}
+            width={size.width}
+            height={size.height}
+            dark={dark}
+            headSha={headSha}
+            selectedSha={selectedSha}
+            compareA={compareA}
+            compareB={compareB}
+            hoveredSha={hoveredSha}
+            activeMatch={activeMatch}
+            tabStop={tabStop}
+            isDim={isDim}
+            searching={matches !== null}
+            bandFill={palette.bandEven}
+            bandLine={palette.railGuide}
+          />
+        </div>
+        <RailNames
+          layout={layout}
+          names={names}
+          viewport={viewport}
+          dark={dark}
+          currentBranch={currentBranch}
+          forecasts={forecasts}
+        />
+
+        {tipNode && (
+          <div
+            className="canvas-tip"
+            aria-hidden="true"
+            style={{
+              left: `${clamp(tipX + 14, 4, Math.max(4, size.width - 348))}px`,
+              ...(tipY > size.height / 2 ? { bottom: `${size.height - tipY + 20}px` } : { top: `${tipY + 20}px` }),
+            }}
+          >
+            <strong>{tipNode.subject}</strong>
+            <span>
+              {tipNode.authorName}, {formatDate(tipNode.date)}, {shortSha(tipNode.sha)}
+            </span>
+          </div>
+        )}
+
+        {layout.nodes.size === 0 && <div className="canvas-empty">No commits to show</div>}
+
+        <div className="canvas-tools" role="group" aria-label="Zoom">
           <button type="button" onClick={() => zoomAt(1 / 1.25)} aria-label="Zoom out" title="Zoom out">
             <MinusIcon />
           </button>
-          <span className="canvas-tools-value">{Math.round(viewport.k * 100)}%</span>
+          <span className="canvas-tools-value">{k < 0.095 ? (k * 100).toFixed(1) : Math.round(k * 100)}%</span>
           <button type="button" onClick={() => zoomAt(1.25)} aria-label="Zoom in" title="Zoom in">
             <PlusIcon />
           </button>
-          <button type="button" onClick={applyFit} title="Fit graph to view">
+          <button type="button" onClick={() => goTo('fit')} title="Fit the whole graph">
             Fit
           </button>
         </div>
-
-        {layout.nodes.size === 0 && (
-          <div className="canvas-empty">
-            <strong>{hasActiveFilters ? 'No matching commits' : 'No commits to display'}</strong>
-            <span>
-              {hasActiveFilters ? 'Try clearing your search or filters.' : 'This repository has no commits yet.'}
-            </span>
-            {hasActiveFilters && onResetFilters && (
-              <button type="button" className="btn outline" onClick={onResetFilters}>
-                Reset filters
-              </button>
-            )}
-          </div>
-        )}
-
-        {hasMore && (
-          <div className="canvas-footer" onPointerDown={(event) => event.stopPropagation()}>
-            <button type="button" className="btn load-more-btn" onClick={onLoadMore} disabled={loadingMore}>
-              {loadingMore ? 'Loading…' : `Load more (+${loadMoreStep})`}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -1,4 +1,6 @@
-import { execFile } from 'child_process';
+import { resolve as resolvePath } from 'path';
+import { assertRev, assertSha } from './gitNames';
+import { GitError, runGit, type GitRunOptions } from './gitRunner';
 import type { FileChange } from './types';
 
 export interface RawCommit {
@@ -29,75 +31,21 @@ export interface RepoInfo {
   isRepo: boolean;
 }
 
-const MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_BLOB_BYTES = 2 * 1024 * 1024;
-const SAFE_GIT_CONFIG = [
-  '--no-pager',
-  '--no-replace-objects',
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.pager=cat',
-  '-c',
-  'core.hooksPath=/dev/null',
-  '-c',
-  'diff.external=',
-  '-c',
-  'diff.relative=false',
-  '-c',
-  'log.showSignature=false',
-  '-c',
-  'gpg.program=false',
-  '-c',
-  'commit.gpgSign=false',
-  '-c',
-  'merge.verifySignatures=false',
-  '-c',
-  'i18n.logOutputEncoding=UTF-8',
-  '-c',
-  'protocol.ext.allow=never',
-];
-
 const DIFF_SAFE_FLAGS = ['--no-ext-diff', '--no-textconv'];
 
-function buildSafeGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    const upper = key.toUpperCase();
-    if (upper.startsWith('GIT_') || upper === 'SSH_ASKPASS') continue;
-    env[key] = value;
-  }
-  env.GIT_TERMINAL_PROMPT = '0';
-  env.GIT_OPTIONAL_LOCKS = '0';
-  env.GIT_PAGER = 'cat';
-  env.GIT_NO_LAZY_FETCH = '1';
-  env.LC_ALL = 'C';
-  env.LC_MESSAGES = 'C';
-  return env;
+function execGit(cwd: string, args: string[], options?: GitRunOptions): Promise<string> {
+  return runGit('read', cwd, args, options);
 }
 
-function execGit(cwd: string, args: string[], timeout = 120_000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'git',
-      [...SAFE_GIT_CONFIG, ...args],
-      {
-        cwd,
-        maxBuffer: MAX_BUFFER,
-        timeout,
-        windowsHide: true,
-        env: buildSafeGitEnv(),
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          const detail = (stderr.trim() || stdout.trim() || error.message || 'git command failed').trim();
-          reject(new Error(detail.length > 400 ? `${detail.slice(0, 400)}…` : detail));
-          return;
-        }
-        resolve(stdout);
-      },
-    );
-  });
+/** Drop git's line ending only: directory names may themselves end in whitespace. */
+function chomp(output: string): string {
+  return output.replace(/\r?\n$/, '');
+}
+
+/** File contents and diffs may need objects that a partial clone has not downloaded yet. */
+function execGitBlobs(cwd: string, args: string[]): Promise<string> {
+  return runGit('read', cwd, args, { allowLazyFetch: true });
 }
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
@@ -194,15 +142,13 @@ export function shortRef(refname: string): string | null {
   return null;
 }
 
-export async function getRefInfos(repoPath: string): Promise<Map<string, RefInfo[]>> {
+export async function getRefInfos(repoPath: string, options?: GitRunOptions): Promise<Map<string, RefInfo[]>> {
   const format = '%(refname)%09%(objectname)%09%(*objectname)%09%(symref)';
-  const output = await execGit(repoPath, [
-    'for-each-ref',
-    `--format=${format}`,
-    'refs/heads',
-    'refs/remotes',
-    'refs/tags',
-  ]);
+  const output = await execGit(
+    repoPath,
+    ['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/remotes', 'refs/tags'],
+    options,
+  );
   const bySha = new Map<string, RefInfo[]>();
 
   for (const line of output.split('\n')) {
@@ -246,79 +192,261 @@ export function selectRefs(
   return Array.from(new Set([...locals, ...remotes, ...tags]));
 }
 
-export async function getRefMap(
-  repoPath: string,
-  options: { showRemoteRefs: boolean; dedupeTrackingRefs: boolean },
-): Promise<Map<string, string[]>> {
-  const infos = await getRefInfos(repoPath);
-  const result = new Map<string, string[]>();
-  for (const [sha, refs] of infos) result.set(sha, selectRefs(refs, options));
-  return result;
-}
-
-async function hasValidHead(repoPath: string): Promise<boolean> {
+async function hasValidHead(repoPath: string, options?: GitRunOptions): Promise<boolean> {
   try {
-    await execGit(repoPath, ['rev-parse', '--verify', 'HEAD']);
+    await execGit(repoPath, ['rev-parse', '--verify', 'HEAD'], options);
     return true;
   } catch {
     return false;
   }
 }
 
-export async function loadCommits(repoPath: string, limit: number, skip = 0): Promise<RawCommit[]> {
-  // Use -z with NUL field separators so control bytes (\x1e/\x1f) in commit text can never break parsing.
-  const format = 'tformat:%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%ct%x00%T%x00%b';
-  // Exclude stash and notes commits (which `--all` erroneously includes).
-  const includeHead = await hasValidHead(repoPath);
-  const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
-  const output = await execGit(repoPath, [
-    'log',
-    '-z',
-    '--no-show-signature',
-    '--date-order',
-    `--format=${format}`,
-    '--skip',
-    String(Math.max(0, skip)),
-    '-n',
-    String(Math.max(1, limit)),
-    ...refArgs,
-    '--',
-  ]);
-  return parseGitLog(output);
+// Use -z with NUL field separators so control bytes (\x1e/\x1f) in commit text can never break parsing.
+const LOG_FORMAT = 'tformat:%H%x00%P%x00%aN%x00%aE%x00%at%x00%s%x00%ct%x00%T%x00%b';
+
+/** Same fields for commits whose text is too big to print: name, email and subject cut short, no body. */
+const CAPPED_LOG_FORMAT =
+  'tformat:%H%x00%P%x00%<(120,trunc)%aN%x00%<(120,trunc)%aE%x00%at%x00%<(200,trunc)%s%x00%ct%x00%T%x00';
+/** Total commit text read by the fallback. Re-encoding to UTF-8 can double it, which must stay below the output cap. */
+const FALLBACK_TEXT_BYTES = 24 * 1024 * 1024;
+
+/** Run `git log`. If commit messages exceed the output cap, reload the biggest ones without their body. */
+async function logCommits(repoPath: string, args: string[], options: GitRunOptions = {}): Promise<RawCommit[]> {
+  const log = (format: string, logArgs: string[], runOptions: GitRunOptions) =>
+    execGit(repoPath, ['log', '-z', '--no-show-signature', `--format=${format}`, ...logArgs], runOptions);
+  try {
+    return parseGitLog(await log(LOG_FORMAT, args, options));
+  } catch (error) {
+    if (!(error instanceof GitError) || error.cause !== 'too_large') throw error;
+  }
+
+  const order = (await log('tformat:%H', args, options)).split('\0').filter(Boolean);
+  const sizes = (
+    await execGit(repoPath, ['cat-file', '--batch-check=%(objectname) %(objectsize)'], {
+      ...options,
+      input: `${order.join('\n')}\n`,
+    })
+  )
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' '))
+    .map(([sha, size]) => ({ sha, size: Number(size) }))
+    .sort((a, b) => a.size - b.size);
+
+  const whole: string[] = [];
+  const capped = new Map<string, number>();
+  let total = 0;
+  for (const { sha, size } of sizes) {
+    total += size;
+    if (total <= FALLBACK_TEXT_BYTES) whole.push(sha);
+    else capped.set(sha, size);
+  }
+  const load = async (format: string, shas: string[]) =>
+    shas.length === 0
+      ? []
+      : parseGitLog(await log(format, ['--no-walk', '--stdin'], { ...options, input: `${shas.join('\n')}\n` }));
+
+  const bySha = new Map((await load(LOG_FORMAT, whole)).map((commit) => [commit.sha, commit]));
+  for (const commit of await load(CAPPED_LOG_FORMAT, [...capped.keys()])) {
+    const subject = commit.subject.trimEnd();
+    const sizeMb = ((capped.get(commit.sha) ?? 0) / (1024 * 1024)).toFixed(1);
+    bySha.set(commit.sha, {
+      ...commit,
+      authorName: commit.authorName.trimEnd(),
+      authorEmail: commit.authorEmail.trimEnd(),
+      subject,
+      message: `${subject}\n\n[Message not loaded: the commit is ${sizeMb} MB]`,
+    });
+  }
+  return order.flatMap((sha) => bySha.get(sha) ?? []);
 }
 
-export async function countCommits(repoPath: string): Promise<number> {
-  const includeHead = await hasValidHead(repoPath);
-  const refArgs = includeHead ? ['--branches', '--tags', '--remotes', 'HEAD'] : ['--branches', '--tags', '--remotes'];
-  const output = await execGit(repoPath, ['rev-list', '--count', ...refArgs, '--']);
+const ALL_REFS = ['--branches', '--tags', '--remotes'];
+
+/** Revisions the graph shows. Excludes stash and notes commits, which `--all` would include. */
+async function graphRevs(repoPath: string, options?: GitRunOptions): Promise<string[]> {
+  return (await hasValidHead(repoPath, options)) ? [...ALL_REFS, 'HEAD'] : ALL_REFS;
+}
+
+export async function loadCommits(
+  repoPath: string,
+  limit: number,
+  skip = 0,
+  options?: GitRunOptions,
+): Promise<RawCommit[]> {
+  return logCommits(
+    repoPath,
+    [
+      '--date-order',
+      '--skip',
+      String(Math.max(0, skip)),
+      '-n',
+      String(Math.max(1, limit)),
+      ...(await graphRevs(repoPath, options)),
+      '--',
+    ],
+    options,
+  );
+}
+
+/**
+ * `git log -i` only folds ASCII under LC_ALL=C, so spell out the common casings of
+ * non-ASCII queries (including the Turkish dotted/dotless i) as alternative patterns.
+ */
+function caseVariants(query: string): string[] {
+  let ascii = true;
+  for (let i = 0; i < query.length; i += 1) if (query.charCodeAt(i) > 0x7f) ascii = false;
+  if (ascii) return [query];
+  const variants = new Set([query]);
+  for (const locale of ['en', 'tr']) {
+    const lower = query.toLocaleLowerCase(locale);
+    variants.add(lower);
+    variants.add(query.toLocaleUpperCase(locale));
+    variants.add(lower.replace(/^./u, (ch) => ch.toLocaleUpperCase(locale)));
+    variants.add(lower.replace(/(^|\s)(\S)/gu, (_, gap: string, ch: string) => gap + ch.toLocaleUpperCase(locale)));
+  }
+  return Array.from(variants);
+}
+
+/** Turn full or short ref names into full ones. Names that no longer exist are left out. */
+async function resolveRefNames(repoPath: string, names: string[], signal?: AbortSignal): Promise<string[]> {
+  for (const name of names) assertRev(name);
+  const known = new Set(
+    (
+      await execGit(repoPath, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags'], {
+        signal,
+      })
+    )
+      .split('\n')
+      .filter(Boolean),
+  );
+  if (await hasValidHead(repoPath, { signal })) known.add('HEAD');
+  const resolved = names.flatMap(
+    (name) =>
+      [name, `refs/heads/${name}`, `refs/remotes/${name}`, `refs/tags/${name}`].find((full) => known.has(full)) ?? [],
+  );
+  return Array.from(new Set(resolved));
+}
+
+/**
+ * Search message, author, ref name and SHA prefix across the whole history, newest first.
+ * `refs` limits the search to history reachable from those refs; an empty list matches nothing.
+ * Ref-name and SHA hits are always returned, so the result can be longer than `limit`.
+ */
+export async function searchCommits(
+  repoPath: string,
+  rawQuery: string,
+  limit: number,
+  signal?: AbortSignal,
+  refs?: string[],
+): Promise<{ commits: RawCommit[]; truncated: boolean }> {
+  const query = rawQuery.replace(/\s+/g, ' ').trim();
+  if (!query) return { commits: [], truncated: false };
+  const scope = refs ? await resolveRefNames(repoPath, refs, signal) : null;
+  if (scope?.length === 0) return { commits: [], truncated: false };
+  // Ref lists go through stdin because Windows limits the length of a command line.
+  const revArgs = scope ? ['--stdin'] : await graphRevs(repoPath, { signal });
+  const input = scope ? `${scope.join('\n')}\n` : undefined;
+
+  const matching = (flag: '--grep' | '--author') =>
+    logCommits(
+      repoPath,
+      [
+        '--date-order',
+        '-i',
+        '--fixed-strings',
+        '-n',
+        String(limit + 1),
+        ...caseVariants(query).map((variant) => `${flag}=${variant}`),
+        ...revArgs,
+        ...(scope ? [] : ['--']),
+      ],
+      { signal, input },
+    );
+
+  /** Keep the commits that the searched refs can reach. */
+  const reachable = async (shas: string[]): Promise<string[]> => {
+    if (shas.length === 0) return [];
+    const unreachable = await execGit(
+      repoPath,
+      scope ? ['rev-list', '--stdin'] : ['rev-list', '--stdin', '--not', ...revArgs],
+      { signal, input: [...shas, ...(scope ?? []).map((ref) => `^${ref}`), ''].join('\n') },
+    );
+    const outside = new Set(unreachable.split('\n'));
+    return shas.filter((sha) => !outside.has(sha));
+  };
+
+  const byRefOrSha = async (): Promise<RawCommit[]> => {
+    const needle = query.toLowerCase();
+    const named: string[] = [];
+    for (const [sha, infos] of await getRefInfos(repoPath, { signal })) {
+      if (infos.some((ref) => ref.name.toLowerCase().includes(needle))) named.push(sha);
+    }
+    const shas = new Set(scope ? await reachable(named) : named);
+    if (/^[0-9a-f]{4,64}$/i.test(query)) {
+      const sha = (
+        await execGit(repoPath, ['rev-parse', '--verify', '--quiet', `${query}^{commit}`], { signal }).catch(() => '')
+      ).trim();
+      // Ignore dangling commits: the graph only shows history reachable from a ref or HEAD.
+      if (sha) for (const hit of await reachable([sha])) shas.add(hit);
+    }
+    if (shas.size === 0) return [];
+    return logCommits(repoPath, ['--no-walk', '--stdin'], { signal, input: `${Array.from(shas).join('\n')}\n` });
+  };
+
+  const [byMessage, byAuthor, direct] = await Promise.all([matching('--grep'), matching('--author'), byRefOrSha()]);
+  const newestFirst = (a: RawCommit, b: RawCommit) => b.date - a.date;
+  const bySha = new Map(direct.map((commit) => [commit.sha, commit]));
+  const others = new Map(
+    [...byMessage, ...byAuthor].filter((commit) => !bySha.has(commit.sha)).map((commit) => [commit.sha, commit]),
+  );
+  const room = Math.max(0, limit - bySha.size);
+  const kept = Array.from(others.values()).sort(newestFirst).slice(0, room);
+  return {
+    commits: [...bySha.values(), ...kept].sort(newestFirst),
+    truncated: others.size > room,
+  };
+}
+
+/** Resolve the real git directories; in linked worktrees and submodules `.git` is a file, not a folder. */
+export async function getGitDirs(repoPath: string): Promise<{ gitDir: string; commonDir: string }> {
+  const gitDir = (await execGit(repoPath, ['rev-parse', '--absolute-git-dir'])).trim();
+  const commonDir = (await execGit(repoPath, ['rev-parse', '--git-common-dir'])).trim();
+  return { gitDir: resolvePath(gitDir), commonDir: resolvePath(repoPath, commonDir) };
+}
+
+export async function countCommits(repoPath: string, options?: GitRunOptions): Promise<number> {
+  const output = await execGit(
+    repoPath,
+    ['rev-list', '--count', ...(await graphRevs(repoPath, options)), '--'],
+    options,
+  );
   return Number(output.trim()) || 0;
 }
 
-export async function getRepoInfo(cwd: string): Promise<RepoInfo> {
+export async function getRepoInfo(cwd: string, options?: GitRunOptions): Promise<RepoInfo> {
+  const run = (dir: string, ...args: string[]) => execGit(dir, args, options);
   try {
-    let repoRoot = (await execGit(cwd, ['rev-parse', '--show-toplevel']).catch(() => '')).trim();
+    let repoRoot = chomp(await run(cwd, 'rev-parse', '--show-toplevel').catch(() => ''));
     if (!repoRoot) {
-      const isBare = (await execGit(cwd, ['rev-parse', '--is-bare-repository'])).trim() === 'true';
+      const isBare = (await run(cwd, 'rev-parse', '--is-bare-repository')).trim() === 'true';
       if (!isBare) {
         return { repoRoot: cwd, headSha: null, branch: null, isRepo: false };
       }
-      repoRoot = (await execGit(cwd, ['rev-parse', '--absolute-git-dir'])).trim();
+      repoRoot = chomp(await run(cwd, 'rev-parse', '--absolute-git-dir'));
     }
-    const head = await execGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).catch(() => null);
-    const branch = await execGit(repoRoot, ['symbolic-ref', '--short', 'HEAD']).catch(() => null);
+    const head = await run(repoRoot, 'rev-parse', '--verify', 'HEAD').catch(() => null);
+    const branch = await run(repoRoot, 'symbolic-ref', 'HEAD').catch(() => null);
     return {
       repoRoot,
       headSha: head?.trim() || null,
-      branch: branch?.trim() || null,
+      // Not --short: it returns `heads/main` when a tag is called `main` too.
+      branch: branch?.trim().replace(/^refs\/heads\//, '') || null,
       isRepo: true,
     };
   } catch {
     return { repoRoot: cwd, headSha: null, branch: null, isRepo: false };
   }
-}
-
-export async function fetchAll(repoPath: string): Promise<string> {
-  return execGit(repoPath, ['fetch', '--all', '--prune', '--tags'], 180_000);
 }
 
 export class LRUCache<K, V> {
@@ -346,39 +474,6 @@ export class LRUCache<K, V> {
 
   clear(): void {
     this.map.clear();
-  }
-}
-
-function assertSha(value: string): void {
-  if (!SHA_RE.test(value)) throw new Error('Invalid commit identifier.');
-}
-
-function hasControlOrSpace(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function assertRev(value: string): void {
-  if (!value || value.startsWith('-')) throw new Error('Invalid revision.');
-  if (value.includes('..') || value.includes('@{') || value.includes('\\')) {
-    throw new Error('Invalid revision.');
-  }
-  // Allow Unicode letters (e.g. Turkish branch names like `özellik/giriş`) while
-  // rejecting whitespace, control chars and git rev-syntax metacharacters (incl. `^`).
-  if (hasControlOrSpace(value) || /[~^:?*[]/.test(value)) throw new Error('Invalid revision.');
-}
-
-function assertBranchName(value: string): void {
-  if (!value || value.startsWith('-')) throw new Error('Invalid branch name.');
-  if (value.includes('..') || value.includes('@{') || value.includes('\\') || value.includes(' ')) {
-    throw new Error('Invalid branch name.');
-  }
-  if (hasControlOrSpace(value) || /[~^:?*[]/.test(value)) throw new Error('Invalid branch name.');
-  if (value.startsWith('.') || value.endsWith('.') || value.endsWith('.lock') || value.endsWith('/')) {
-    throw new Error('Invalid branch name.');
   }
 }
 
@@ -481,11 +576,11 @@ function mergeChanges(
 
 export async function getCommitFiles(repoPath: string, sha: string): Promise<FileChange[]> {
   assertSha(sha);
-  const parentLine = (await execGit(repoPath, ['rev-list', '--parents', '-n', '1', sha])).trim();
+  const parentLine = (await execGitBlobs(repoPath, ['rev-list', '--parents', '-n', '1', sha])).trim();
   const isRoot = parentLine.split(/\s+/).filter(Boolean).length <= 1;
   const baseArgs = isRoot ? ['--root'] : [`${sha}^1`];
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, [
+    execGitBlobs(repoPath, [
       '-c',
       'core.quotepath=false',
       'diff-tree',
@@ -498,7 +593,7 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
       ...baseArgs,
       sha,
     ]),
-    execGit(repoPath, [
+    execGitBlobs(repoPath, [
       '-c',
       'core.quotepath=false',
       'diff-tree',
@@ -519,7 +614,7 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
   assertSha(a);
   assertSha(b);
   const [statusOutput, numstatOutput] = await Promise.all([
-    execGit(repoPath, [
+    execGitBlobs(repoPath, [
       '-c',
       'core.quotepath=false',
       'diff',
@@ -531,51 +626,20 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
       b,
       '--',
     ]),
-    execGit(repoPath, ['-c', 'core.quotepath=false', 'diff', ...DIFF_SAFE_FLAGS, '--numstat', '-z', '-M', a, b, '--']),
+    execGitBlobs(repoPath, [
+      '-c',
+      'core.quotepath=false',
+      'diff',
+      ...DIFF_SAFE_FLAGS,
+      '--numstat',
+      '-z',
+      '-M',
+      a,
+      b,
+      '--',
+    ]),
   ]);
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
-}
-
-async function refExists(repoPath: string, fullRef: string): Promise<boolean> {
-  try {
-    await execGit(repoPath, ['show-ref', '--verify', '--quiet', fullRef]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function checkout(repoPath: string, ref: string): Promise<string> {
-  assertRev(ref);
-  if (await refExists(repoPath, `refs/heads/${ref}`)) {
-    return execGit(repoPath, ['switch', ref], 180_000);
-  }
-  if (await refExists(repoPath, `refs/remotes/${ref}`)) {
-    const slash = ref.indexOf('/');
-    const localName = slash !== -1 ? ref.slice(slash + 1) : '';
-    if (localName && (await refExists(repoPath, `refs/heads/${localName}`))) {
-      return execGit(repoPath, ['switch', '--detach', ref], 180_000);
-    }
-    return execGit(repoPath, ['switch', '--track', ref], 180_000);
-  }
-  return execGit(repoPath, ['switch', '--detach', ref], 180_000);
-}
-
-export async function createBranch(repoPath: string, name: string, startSha: string): Promise<string> {
-  assertBranchName(name);
-  assertSha(startSha);
-  await execGit(repoPath, ['check-ref-format', '--branch', name]);
-  return execGit(repoPath, ['branch', name, startSha], 180_000);
-}
-
-export async function merge(repoPath: string, branch: string): Promise<string> {
-  assertRev(branch);
-  return execGit(repoPath, ['merge', '--no-edit', branch], 180_000);
-}
-
-export async function cherryPick(repoPath: string, sha: string): Promise<string> {
-  assertSha(sha);
-  return execGit(repoPath, ['cherry-pick', sha], 180_000);
 }
 
 export async function showFileContent(repoPath: string, revision: string, path: string): Promise<string> {
@@ -586,14 +650,14 @@ export async function showFileContent(repoPath: string, revision: string, path: 
   if (!cleanPath) return '';
   const spec = `${revision}:${cleanPath}`;
   try {
-    const objType = (await execGit(repoPath, ['cat-file', '-t', '--end-of-options', spec])).trim();
+    const objType = (await execGitBlobs(repoPath, ['cat-file', '-t', '--end-of-options', spec])).trim();
     if (objType !== 'blob') return '';
-    const sizeRaw = await execGit(repoPath, ['cat-file', '-s', '--end-of-options', spec]);
+    const sizeRaw = await execGitBlobs(repoPath, ['cat-file', '-s', '--end-of-options', spec]);
     const size = Number(sizeRaw.trim());
     if (Number.isFinite(size) && size > MAX_DIFF_BLOB_BYTES) {
       return `File too large to preview in diff (${Math.round(size / 1024)} KB, limit ${Math.round(MAX_DIFF_BLOB_BYTES / 1024)} KB).`;
     }
-    const content = await execGit(repoPath, ['cat-file', 'blob', '--end-of-options', spec]);
+    const content = await execGitBlobs(repoPath, ['cat-file', 'blob', '--end-of-options', spec]);
     if (content.includes('\0')) {
       return 'Binary file preview is not supported in text diff.';
     }
@@ -601,4 +665,18 @@ export async function showFileContent(repoPath: string, revision: string, path: 
   } catch {
     return '';
   }
+}
+
+/** Local branches, most recently updated first. */
+export async function readLocalBranches(repoPath: string): Promise<Array<{ name: string; sha: string }>> {
+  const output = await execGit(repoPath, [
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(objectname) %(refname)',
+    'refs/heads',
+  ]);
+  return output
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => ({ sha: line.slice(0, line.indexOf(' ')), name: line.slice(line.indexOf(' refs/heads/') + 12) }));
 }

@@ -1,244 +1,471 @@
 // @vitest-environment jsdom
-import { fireEvent, render, waitFor } from '@testing-library/preact';
-import { describe, expect, it, vi } from 'vitest';
-import { buildGraphLayout } from '../../src/graphLayout';
-import type { GraphLayout, LayoutCommit } from '../../src/graphLayout';
+import { fireEvent, render } from '@testing-library/preact';
+import { useState } from 'preact/hooks';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildGraphLayout, clampViewport, fitViewport, latestViewport, verticalScale } from '../../src/graphLayout';
+import type { Commit, Viewport } from '../../src/types';
+import type { NetworkCanvasProps } from '../../webview/contracts';
 import { NetworkCanvas } from '../../webview/NetworkCanvas';
+import { getGraphPalette } from '../../webview/theme';
 
-const layoutCommit = (overrides: Partial<LayoutCommit> = {}): LayoutCommit => ({
-  sha: '1111111111111111111111111111111111111111',
-  parents: [],
-  authorKey: 'author-1',
-  authorName: 'Tuncay',
-  authorColor: '#58a6ff',
-  authorColorLight: '#1f6feb',
-  date: 1_700_000_000_000,
-  subject: 'initial',
-  refs: [],
-  ...overrides,
-});
+const HOUR = 3_600_000;
+const sha = (id: string) => id.padEnd(40, '0');
 
-const renderCanvas = (layout: GraphLayout, overrides: Partial<Parameters<typeof NetworkCanvas>[0]> = {}) => {
-  const onViewportChange = vi.fn();
-  const onSizeChange = vi.fn();
-  const props = {
-    layout,
-    viewport: { x: 0, y: 0, k: 1 },
-    onViewportChange,
-    selectedSha: null,
-    compareA: null,
-    compareB: null,
-    onHover: vi.fn(),
-    onSelect: vi.fn(),
-    onContextMenu: vi.fn(),
-    hasMore: true,
-    loadingMore: false,
-    onLoadMore: vi.fn(),
-    onSizeChange,
-    focusToken: 0,
-    fitToken: 0,
-    fullscreen: false,
+function commit(id: string, parents: string[], hours: number, overrides: Partial<Commit> = {}): Commit {
+  return {
+    sha: sha(id),
+    parents: parents.map(sha),
+    authorKey: 'author-1',
+    authorName: 'Mara Lindqvist',
+    authorEmail: 'mara@example.com',
+    authorColor: '#58a6ff',
+    authorColorLight: '#0b5cad',
+    date: 1_700_000_000_000 + hours * HOUR,
+    subject: `subject of ${id}`,
+    message: '',
+    refs: [],
+    refKinds: {},
+    isMerge: parents.length > 1,
     ...overrides,
   };
-  const view = render(<NetworkCanvas {...props} />);
-  return { ...view, onViewportChange, onSizeChange, props };
-};
+}
 
-describe('NetworkCanvas interactions', () => {
-  it('drags the viewport, tolerates missing pointer capture and stops on release', () => {
-    const graph = buildGraphLayout([layoutCommit()]);
-    const { container, onViewportChange } = renderCanvas(graph);
-    const viewport = container.querySelector('.canvas-viewport') as HTMLElement;
+const local = (...refs: string[]) => ({
+  refs,
+  refKinds: Object.fromEntries(refs.map((ref) => [ref, 'local' as const])),
+});
 
-    vi.spyOn(viewport, 'setPointerCapture').mockImplementation(() => {
-      throw new Error('capture unavailable');
-    });
-    vi.spyOn(viewport, 'releasePointerCapture').mockImplementation(() => {
-      throw new Error('release unavailable');
-    });
+/** main: a1 - a2 - a3 - a4, topic: a1 - b1 - b2 (merged by a4), wip: a2 - c1 */
+const history = (): Commit[] => [
+  commit('c1', ['a2'], 7, local('wip')),
+  commit('a4', ['a3', 'b2'], 6, { ...local('main'), subject: "Merge branch 'topic'" }),
+  commit('a3', ['a2'], 5),
+  commit('b2', ['b1'], 4),
+  commit('a2', ['a1'], 3),
+  commit('b1', ['a1'], 2),
+  commit('a1', [], 1),
+];
 
-    fireEvent.pointerDown(viewport, { clientX: 10, clientY: 20, pointerId: 1 });
-    fireEvent.pointerMove(viewport, { clientX: 40, clientY: 50, pointerId: 1 });
-    fireEvent.pointerMove(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
-    // Small graphs that fit in the viewport stay centered instead of drifting into empty space.
-    expect(onViewportChange).toHaveBeenLastCalledWith({
-      x: (900 - graph.width) / 2,
-      y: (600 - graph.height) / 2,
-      k: 1,
-    });
-
-    // Dragging infinitely far is strictly clamped within the graph bounds.
-    fireEvent.pointerMove(viewport, { clientX: 99999, clientY: -99999, pointerId: 1 });
-    const clamped = onViewportChange.mock.calls.at(-1)![0];
-    expect(clamped.x).toBe((900 - graph.width) / 2);
-    expect(clamped.y).toBe((600 - graph.height) / 2);
-
-    fireEvent.pointerUp(viewport, { clientX: 60, clientY: 70, pointerId: 1 });
-    fireEvent.pointerMove(viewport, { clientX: 100, clientY: 100, pointerId: 1 });
-    expect(onViewportChange).toHaveBeenCalledTimes(3);
+/** One long line, wider than the view. */
+const line = (count: number, from = 0): Commit[] =>
+  Array.from({ length: count }, (_, i) => {
+    const index = from + count - 1 - i;
+    return commit(
+      `d${index}x`,
+      index > from ? [`d${index - 1}x`] : [],
+      index,
+      index === from + count - 1 ? local('main') : {},
+    );
   });
 
-  it('renders initials with a light fill on the dark node', () => {
-    const graph = buildGraphLayout([layoutCommit()]);
-    const { container } = renderCanvas(graph);
-    const text = container.querySelector('text');
-    expect(text?.getAttribute('fill')).toBe('#f0f6fc');
-  });
+const SIZE = { width: 1000, height: 500 };
 
-  it('zooms around the pointer directly with the mouse wheel', () => {
-    const graph = buildGraphLayout([layoutCommit()]);
-    const { container, onViewportChange } = renderCanvas(graph, {
-      viewport: { x: 100, y: 200, k: 2 },
-    });
-    const viewport = container.querySelector('.canvas-viewport') as HTMLElement;
-
-    fireEvent.wheel(viewport, { deltaY: -200, clientX: 300, clientY: 400 });
-    const factor = Math.exp(200 * 0.0015);
-    const k = 2 * factor;
-    const worldX = (300 - 100) / 2;
-    const expectedX = 300 - worldX * k;
-    const expectedY = (600 - graph.height * k) / 2;
-    expect(onViewportChange).toHaveBeenLastCalledWith({
-      x: expectedX,
-      y: expectedY,
-      k,
-    });
-  });
-
-  it('provides zoom in, zoom out and fit controls', () => {
-    const graph = buildGraphLayout([layoutCommit()]);
-    const { container, onViewportChange } = renderCanvas(graph, {
-      viewport: { x: 100, y: 200, k: 1 },
-    });
-
-    fireEvent.click(container.querySelector('[aria-label="Zoom in"]') as HTMLButtonElement);
-    expect(onViewportChange).toHaveBeenLastCalledWith(expect.objectContaining({ k: 1.25 }));
-
-    onViewportChange.mockClear();
-    fireEvent.click(container.querySelector('[aria-label="Zoom out"]') as HTMLButtonElement);
-    expect(onViewportChange).toHaveBeenLastCalledWith(expect.objectContaining({ k: 0.8 }));
-
-    onViewportChange.mockClear();
-    const fit = Array.from(container.querySelectorAll('.canvas-tools button')).find(
-      (button) => button.textContent?.trim() === 'Fit',
-    ) as HTMLButtonElement;
-    fireEvent.click(fit);
-    const last = onViewportChange.mock.calls.at(-1)![0];
-    expect(last.k).toBeGreaterThan(1);
-    expect(last.x).toBe((900 - graph.width * last.k) / 2);
-  });
-
-  it('focuses the latest commit when the focus token changes', async () => {
-    const graph = buildGraphLayout([
-      layoutCommit({ sha: '1111111111111111111111111111111111111111', date: 1_000 }),
-      layoutCommit({
-        sha: '2222222222222222222222222222222222222222',
-        parents: ['1111111111111111111111111111111111111111'],
-        date: 2_000,
-        authorKey: 'author-2',
-        authorName: 'Mehmet',
-      }),
-    ]);
-    const { rerender, onViewportChange } = renderCanvas(graph);
-
-    rerender(
+function setup(commits = history(), overrides: Partial<NetworkCanvasProps> = {}) {
+  const calls = {
+    onViewportChange: vi.fn<(viewport: Viewport) => void>(),
+    onSizeChange: vi.fn(),
+    onSelect: vi.fn(),
+    onOpenDetails: vi.fn(),
+    onHover: vi.fn(),
+    onMenu: vi.fn(),
+    onLoadMore: vi.fn(),
+  };
+  let viewport: Viewport = overrides.viewport ?? { x: 0, y: 0, k: 1 };
+  let setProps: (props: Partial<NetworkCanvasProps>) => void = () => {};
+  function Host() {
+    const [view, setView] = useState(viewport);
+    const [props, update] = useState<Partial<NetworkCanvasProps>>({ commits, ...overrides });
+    setProps = (next) => update((old) => ({ ...old, ...next }));
+    viewport = view;
+    const shown = props.commits!;
+    return (
       <NetworkCanvas
-        layout={graph}
-        viewport={{ x: 0, y: 0, k: 1 }}
-        onViewportChange={onViewportChange}
+        headSha={shown[0]?.sha ?? null}
+        currentBranch="main"
         selectedSha={null}
         compareA={null}
         compareB={null}
-        onHover={vi.fn()}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
+        hoveredSha={null}
+        matches={null}
+        activeMatch={null}
+        reveal={null}
+        forecasts={{}}
+        dark
+        palette={getGraphPalette(true)}
+        showTags
         hasMore={false}
         loadingMore={false}
-        onLoadMore={vi.fn()}
-        onSizeChange={vi.fn()}
-        focusToken={1}
+        highlightedAuthor={null}
         fitToken={0}
-        fullscreen={false}
-      />,
+        latestToken={0}
+        {...calls}
+        {...(props as { commits: Commit[] })}
+        layout={props.layout ?? layoutOf(shown)}
+        viewport={view}
+        onViewportChange={(next) => {
+          calls.onViewportChange(next);
+          setView(next);
+        }}
+      />
     );
+  }
+  const view = render(<Host />);
+  const canvas = view.container.querySelector('.canvas-viewport') as HTMLElement;
+  const node = (id: string) => view.container.querySelector(`g[data-node="${sha(id)}"]`) as SVGGElement;
+  return {
+    ...view,
+    ...calls,
+    canvas,
+    node,
+    viewport: () => viewport,
+    update: async (props: Partial<NetworkCanvasProps>) => {
+      setProps(props);
+      await settle();
+    },
+  };
+}
 
-    await waitFor(() => expect(onViewportChange).toHaveBeenLastCalledWith(expect.objectContaining({ k: 1 })));
-    const last = onViewportChange.mock.calls.at(-1)![0];
-    expect(last.x).toBe((900 - graph.width) / 2);
-    expect(last.y).toBe((600 - graph.height) / 2);
+const layouts = new WeakMap<Commit[], ReturnType<typeof buildGraphLayout>>();
+function layoutOf(commits: Commit[]) {
+  let layout = layouts.get(commits);
+  if (!layout) {
+    layout = buildGraphLayout(commits, { layoutMode: 'branch' });
+    layouts.set(commits, layout);
+  }
+  return layout;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+beforeEach(() => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+    left: 0,
+    top: 0,
+    right: SIZE.width,
+    bottom: SIZE.height,
+    ...SIZE,
+  } as DOMRect);
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('NetworkCanvas view', () => {
+  it('opens on the newest commits, and stays there when the pane is resized before the first move', async () => {
+    const commits = line(80);
+    const { viewport, onSizeChange } = setup(commits);
+    await settle();
+    const layout = layoutOf(commits);
+    expect(onSizeChange).toHaveBeenLastCalledWith(SIZE);
+    expect(viewport()).toEqual(latestViewport(layout, SIZE, commits[0].sha));
+    const newestX = layout.maxX * viewport().k + viewport().x;
+    expect(newestX).toBeGreaterThan(SIZE.width / 2);
+    expect(newestX).toBeLessThan(SIZE.width);
+    expect(viewport().k).toBeGreaterThanOrEqual(0.75);
   });
 
-  it('reports hover and clears it when the pointer leaves a node', () => {
-    const graph = buildGraphLayout([layoutCommit({ sha: '1111111111111111111111111111111111111111' })]);
-    const { container, props } = renderCanvas(graph);
-    const node = container.querySelector('[data-node]')!;
-
-    fireEvent.mouseOver(node, { clientX: 5, clientY: 6 });
-    expect(props.onHover).toHaveBeenLastCalledWith('1111111111111111111111111111111111111111', 5, 6);
-    fireEvent.mouseOut(node);
-    expect(props.onHover).toHaveBeenLastCalledWith(null, 0, 0);
+  it('keeps the position it is given when it is opened again', async () => {
+    const commits = line(80);
+    const { viewport, onViewportChange } = setup(commits, { viewport: { x: -900, y: 200, k: 1 } });
+    await settle();
+    expect(viewport().x).toBe(-900);
+    expect(onViewportChange.mock.calls.every(([next]) => next.x === -900)).toBe(true);
   });
 
-  it('shows ref badges, truncation and an overflow count', () => {
-    const graph = buildGraphLayout([
-      layoutCommit({
-        refs: ['feature/very-long-branch-name-exceeding-limit', 'main', 'develop', 'tag/one', 'tag/two'],
-      }),
-    ]);
-    const { container } = renderCanvas(graph);
-    expect(container.textContent).toContain('feature/very-long-branch-na…');
-    expect(container.textContent).toContain('+3');
-    expect(container.querySelectorAll('[data-node]')).toHaveLength(1);
+  it('pans with the plain wheel in both directions and zooms at the cursor with Ctrl', async () => {
+    const { canvas, viewport } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 } });
+    await settle();
+    const y = viewport().y;
+    fireEvent.wheel(canvas, { deltaX: 30, deltaY: 0 });
+    await settle();
+    expect(viewport()).toEqual({ x: -930, y, k: 1 });
+
+    // The graph fits vertically, so a vertical wheel would otherwise do nothing.
+    fireEvent.wheel(canvas, { deltaX: 0, deltaY: 50 });
+    await settle();
+    expect(viewport().x).toBe(-980);
+
+    const before = viewport();
+    const world = (300 - before.x) / before.k;
+    fireEvent.wheel(canvas, { deltaY: -100, ctrlKey: true, clientX: 300, clientY: 100 });
+    await settle();
+    expect(viewport().k).toBeGreaterThan(1.1);
+    expect((300 - viewport().x) / viewport().k).toBeCloseTo(world, 6);
   });
 
-  it('filters edges with missing endpoints and tolerates pointerup without a drag', () => {
-    const graph = buildGraphLayout([
-      layoutCommit({ sha: '1111111111111111111111111111111111111111' }),
-      layoutCommit({
-        sha: '2222222222222222222222222222222222222222',
-        parents: ['1111111111111111111111111111111111111111'],
-        date: 1_700_000_001_000,
-      }),
-    ]);
-    graph.edges.push({
-      from: 'ffffffffffffffffffffffffffffffffffffffff',
-      to: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-      path: 'M 0 0 L 0 1',
-      color: '#ffffff',
-      colorLight: '#24292f',
-      kind: 'straight',
+  it('adds up wheel events that arrive before the parent renders', () => {
+    const { canvas, onViewportChange } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 } });
+    fireEvent.wheel(canvas, { deltaX: 10 });
+    fireEvent.wheel(canvas, { deltaX: 10 });
+    expect(onViewportChange.mock.lastCall![0].x).toBe(-920);
+  });
+
+  it('drags from anywhere, tolerates missing pointer capture, and does not select at the end', async () => {
+    const { canvas, node, viewport, onSelect } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 } });
+    await settle();
+    const target = node('d30x');
+    canvas.setPointerCapture = () => {
+      throw new Error('capture unavailable');
+    };
+    canvas.releasePointerCapture = canvas.setPointerCapture;
+    fireEvent.pointerDown(target, { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.pointerMove(target, { clientX: 102, clientY: 100 });
+    expect(viewport().x).toBe(-900);
+    fireEvent.pointerMove(target, { clientX: 160, clientY: 100 });
+    fireEvent.pointerUp(target, { clientX: 160, clientY: 100 });
+    fireEvent.click(target);
+    await settle();
+    expect(viewport().x).toBe(-840);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(target, { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.pointerUp(target, { clientX: 100, clientY: 100 });
+    fireEvent.click(target);
+    expect(onSelect).toHaveBeenCalledWith(sha('d30x'), false);
+  });
+
+  it('fits on request and goes back to the newest commits', async () => {
+    const commits = line(200);
+    const { viewport, update, getByText } = setup(commits);
+    await settle();
+    const layout = layoutOf(commits);
+    await update({ fitToken: 1 });
+    expect(viewport()).toEqual(fitViewport(layout, SIZE));
+    expect(viewport().k).toBeLessThan(0.2);
+    await update({ latestToken: 1 });
+    expect(viewport()).toEqual(latestViewport(layout, SIZE, commits[0].sha));
+    fireEvent.click(getByText('Fit'));
+    await settle();
+    expect(viewport()).toEqual(fitViewport(layout, SIZE));
+  });
+
+  it('holds its place when older commits are loaded', async () => {
+    const recent = line(80, 100);
+    const { canvas, viewport, update } = setup(recent);
+    await settle();
+    fireEvent.wheel(canvas, { deltaX: -900 });
+    await settle();
+    const screenX = (commits: Commit[]) => layoutOf(commits).nodes.get(sha('d150x'))!.x * viewport().k + viewport().x;
+    const before = screenX(recent);
+    const all = line(180);
+    await update({ commits: all });
+    expect(screenX(all)).toBeCloseTo(before, 6);
+  });
+
+  it('reveals a commit, and leaves the view alone when it is already visible', async () => {
+    const commits = line(80);
+    const { viewport, update } = setup(commits);
+    await settle();
+    const start = viewport();
+    await update({ reveal: { sha: sha('d78x'), seq: 1, ifHidden: true } });
+    expect(viewport()).toEqual(start);
+    await update({ reveal: { sha: sha('d20x'), seq: 2, ifHidden: true } });
+    expect(layoutOf(commits).nodes.get(sha('d20x'))!.x + viewport().x).toBeCloseTo(SIZE.width / 2);
+    await update({ reveal: { sha: sha('unknown'), seq: 3, ifHidden: false } });
+    expect(viewport().x).not.toBe(start.x);
+  });
+});
+
+describe('NetworkCanvas drawing', () => {
+  it('names commits for screen readers, marks HEAD, and offers one tab stop', async () => {
+    const { container, node } = setup(history(), { headSha: sha('a4') });
+    await settle();
+    expect(node('a4').getAttribute('aria-label')).toMatch(
+      /^Merge branch 'topic', Mara Lindqvist, .*2023.*, main, HEAD$/,
+    );
+    expect(node('a4').getAttribute('class')).toContain('is-head');
+    const stops = container.querySelectorAll('g[data-node][tabindex="0"]');
+    expect(Array.from(stops, (stop) => stop.getAttribute('data-node'))).toEqual([sha('a4')]);
+  });
+
+  it('draws horizontal labels, the current branch, merged branch names and conflict marks', async () => {
+    const { container } = setup(history(), {
+      headSha: sha('a4'),
+      forecasts: { wip: { status: 'conflict', files: ['src/a.ts'] }, main: { status: 'clean', files: [] } },
     });
-
-    const { container, onViewportChange } = renderCanvas(graph);
-    const node = container.querySelector('[data-node]')!;
-    const viewport = container.querySelector('.canvas-viewport') as HTMLElement;
-
-    fireEvent.pointerDown(node, { clientX: 10, clientY: 10, pointerId: 1 });
-    fireEvent.pointerUp(viewport, { clientX: 10, clientY: 10, pointerId: 1 });
-    expect(onViewportChange).not.toHaveBeenCalled();
+    await settle();
+    expect(container.innerHTML).not.toContain('rotate(');
+    expect(container.querySelector('.canvas-chip.is-current text')?.textContent).toBe('main');
+    expect(container.querySelector('.canvas-chip.is-inferred text')?.textContent).toBe('topic');
+    expect(container.querySelectorAll('.canvas-chip-warning')).toHaveLength(1);
+    const wip = container.querySelector('[data-ref="wip"]')!;
+    expect(wip.querySelector('.canvas-chip-warning')).not.toBeNull();
+    expect(wip.querySelector('title')?.textContent).toContain('src/a.ts');
   });
 
-  it('renders the empty state and hides the floating load-more pill when fully loaded', () => {
-    const graph = buildGraphLayout([]);
-    const { container, onViewportChange } = renderCanvas(graph, {
-      hasMore: false,
-    });
-    expect(container.querySelector('.canvas-empty')?.textContent).toContain('No commits to display');
-    expect(container.querySelector('.canvas-footer')).toBeNull();
-    expect(onViewportChange).not.toHaveBeenCalled();
+  it('shows HEAD itself when no branch is checked out', async () => {
+    const { container } = setup(history(), { headSha: sha('a3'), currentBranch: null });
+    await settle();
+    expect(container.querySelector('.canvas-chip.is-current text')?.textContent).toBe('HEAD');
   });
 
-  it('keeps long edges visible via AABB culling when both endpoints are offscreen', () => {
-    const c1 = layoutCommit({ sha: '1'.repeat(40), date: 1_000 });
-    const c2 = layoutCommit({ sha: '2'.repeat(40), parents: [c1.sha], date: 2_000 });
-    const graph = buildGraphLayout([c2, c1]);
-    // Stretch c1 far left and c2 far right of the [0..900] viewport
-    graph.nodes.get(c1.sha)!.x = -1200;
-    graph.nodes.get(c2.sha)!.x = 2400;
-    graph.edges[0].path = 'M -1190 32 L 2390 32';
+  it('dims commits that do not match without moving anything', async () => {
+    const { container, node, viewport, update } = setup();
+    await settle();
+    const before = viewport();
+    const places = () => Array.from(container.querySelectorAll('g[data-node]'), (n) => n.getAttribute('transform'));
+    const old = places();
+    await update({ matches: new Set([sha('b1')]), activeMatch: sha('b1') });
+    expect(node('b1').getAttribute('class')).not.toContain('is-dim');
+    expect(node('b1').querySelector('.is-match')).not.toBeNull();
+    expect(node('a2').getAttribute('class')).toContain('is-dim');
+    expect(places()).toEqual(old);
+    expect(viewport()).toEqual(before);
+    await update({ matches: null, activeMatch: null, highlightedAuthor: 'someone-else' });
+    expect(node('b1').getAttribute('class')).toContain('is-dim');
+  });
 
-    const { container } = renderCanvas(graph, { viewport: { x: 0, y: 0, k: 1 } });
-    expect(container.querySelectorAll('[data-node]')).toHaveLength(0);
-    expect(container.querySelectorAll('path[marker-end]')).toHaveLength(1);
+  it('draws the whole history with few elements when zoomed out', async () => {
+    const { container, update } = setup(line(600));
+    await settle();
+    await update({ fitToken: 1 });
+    expect(container.querySelectorAll('g[data-node]').length).toBeLessThan(5);
+    expect(container.querySelector('.is-dots')?.getAttribute('d')?.match(/M/g)).toHaveLength(600);
+    expect(container.querySelector('.canvas-chip.is-current text')?.textContent).toBe('main');
+  });
+
+  it('keeps a branch name at the left edge while the branch runs past it', async () => {
+    const { container } = setup(line(80));
+    await settle();
+    const name = container.querySelector('.canvas-names .canvas-chip')!;
+    expect(name.querySelector('text')?.textContent).toBe('main');
+    expect(name.getAttribute('transform')).toMatch(/^translate\(6 /);
+  });
+
+  it('marks pauses on the time axis', async () => {
+    const commits = [commit('p3', ['p2'], 24 * 20, local('main')), commit('p2', ['p1'], 1), commit('p1', [], 0)];
+    const { container } = setup(commits);
+    await settle();
+    expect(container.querySelector('.canvas-axis-gap')?.textContent).toBe('3 weeks');
+    expect(container.querySelectorAll('.canvas-break')).toHaveLength(1);
+    expect(container.querySelectorAll('.canvas-axis-date').length).toBeGreaterThan(0);
+  });
+
+  it('shows an empty state, and offers older commits only when there are some', async () => {
+    const empty = setup([]);
+    await settle();
+    expect(empty.container.querySelector('.canvas-empty')?.textContent).toBe('No commits to show');
+    expect(empty.queryByText('Load older commits')).toBeNull();
+    expect(empty.onViewportChange).not.toHaveBeenCalled();
+    empty.unmount();
+
+    const more = setup(history(), { hasMore: true });
+    fireEvent.click(more.getByText('Load older commits'));
+    expect(more.onLoadMore).toHaveBeenCalledTimes(1);
+    await more.update({ loadingMore: true });
+    expect((more.getByText('Loading…') as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('NetworkCanvas interaction', () => {
+  it('reports hover once per commit and clears it', async () => {
+    const { canvas, node, onHover, update } = setup();
+    await settle();
+    fireEvent.pointerMove(node('b1'));
+    expect(onHover).toHaveBeenLastCalledWith(sha('b1'));
+    await update({ hoveredSha: sha('b1') });
+    onHover.mockClear();
+    fireEvent.pointerMove(node('b1'));
+    expect(onHover).not.toHaveBeenCalled();
+    fireEvent.pointerLeave(canvas);
+    expect(onHover).toHaveBeenLastCalledWith(null);
+  });
+
+  it('finds commits by position, so that zoomed out dots stay usable', async () => {
+    const commits = line(600);
+    const { canvas, viewport, onSelect, update } = setup(commits);
+    await settle();
+    await update({ fitToken: 1 });
+    const node = layoutOf(commits).nodes.get(sha('d300x'))!;
+    const { x, y, k } = viewport();
+    fireEvent.click(canvas, { clientX: node.x * k + x, clientY: node.y * verticalScale(k) + y + 3, ctrlKey: true });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0][1]).toBe(true);
+    onSelect.mockClear();
+    fireEvent.click(canvas, { clientX: 500, clientY: 480 });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('opens commit and ref menus with the pointer and the keyboard', async () => {
+    const commits = history();
+    const { container, canvas, node, onMenu, onOpenDetails } = setup(commits);
+    await settle();
+    fireEvent.contextMenu(node('a3'), { clientX: 5, clientY: 6 });
+    expect(onMenu).toHaveBeenLastCalledWith({ type: 'commit', commit: commits[2] }, 5, 6);
+    fireEvent.contextMenu(container.querySelector('.network-svg [data-ref="wip"]')!, { clientX: 7, clientY: 8 });
+    expect(onMenu).toHaveBeenLastCalledWith(
+      { type: 'ref', ref: { name: 'wip', kind: 'local', sha: sha('c1') }, commit: commits[0] },
+      7,
+      8,
+    );
+    onMenu.mockClear();
+    fireEvent.contextMenu(canvas, { clientX: 990, clientY: 490 });
+    expect(onMenu).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(node('a3'), { key: 'F10', shiftKey: true });
+    fireEvent.contextMenu(node('a3'));
+    expect(onMenu).toHaveBeenCalledTimes(1);
+    expect(onMenu.mock.calls[0][0]).toEqual({ type: 'commit', commit: commits[2] });
+
+    fireEvent.dblClick(node('b1'));
+    expect(onOpenDetails).toHaveBeenCalledWith(sha('b1'));
+  });
+
+  it('walks the graph with the keyboard', async () => {
+    const { node, onSelect, onOpenDetails } = setup(history(), { headSha: sha('a4') });
+    await settle();
+    const press = async (id: string, key: string) => {
+      onSelect.mockClear();
+      fireEvent.keyDown(node(id), { key });
+      await settle();
+      return document.activeElement?.getAttribute('data-node');
+    };
+    expect(await press('a4', 'ArrowLeft')).toBe(sha('a3'));
+    expect(onSelect).toHaveBeenCalledWith(sha('a3'), false);
+    expect(await press('a3', 'ArrowLeft')).toBe(sha('a2'));
+    // Two children: the one on the same rail wins.
+    expect(await press('a2', 'ArrowRight')).toBe(sha('a3'));
+    expect(await press('b1', 'ArrowUp')).toMatch(/^a/);
+    expect(await press('a1', 'ArrowDown')).toMatch(/^[bc]/);
+    expect(await press('a2', 'Home')).toBe(sha('a1'));
+    expect(await press('a1', 'End')).toBe(sha('c1'));
+    await press('c1', ' ');
+    expect(onSelect).toHaveBeenCalledWith(sha('c1'), true);
+    await press('c1', 'Enter');
+    expect(onOpenDetails).toHaveBeenCalledWith(sha('c1'));
+  });
+
+  it('zooms with + - 0 and leaves every other key to the page', async () => {
+    const { node, viewport } = setup(line(80));
+    await settle();
+    fireEvent.keyDown(node('d79x'), { key: '+' });
+    await settle();
+    expect(viewport().k).toBeCloseTo(1.25);
+    fireEvent.keyDown(node('d79x'), { key: '-' });
+    fireEvent.keyDown(node('d79x'), { key: '-' });
+    await settle();
+    expect(viewport().k).toBeCloseTo(0.8);
+    fireEvent.keyDown(node('d79x'), { key: '0' });
+    await settle();
+    expect(viewport().k).toBeCloseTo(1);
+
+    const seen = vi.fn();
+    window.addEventListener('keydown', seen);
+    for (const init of [{ key: 'Escape' }, { key: '/' }, { key: 'f', ctrlKey: true }, { key: 'Tab' }, { key: 'F3' }]) {
+      // fireEvent returns false once a handler has prevented the default action.
+      expect(fireEvent.keyDown(node('d79x'), init)).toBe(true);
+    }
+    window.removeEventListener('keydown', seen);
+    expect(seen).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('viewport limits', () => {
+  it('never loses the graph and allows a lower zoom for long histories', () => {
+    const layout = layoutOf(line(600));
+    const far = clampViewport({ x: 1e9, y: -1e9, k: 1 }, layout, SIZE);
+    expect(far.x).toBeLessThan(SIZE.width);
+    expect(far.y + layout.height).toBeGreaterThan(0);
+    expect(clampViewport({ x: 0, y: 0, k: 0 }, layout, SIZE).k).toBeCloseTo(fitViewport(layout, SIZE).k);
+    expect(clampViewport({ x: 0, y: 0, k: 99 }, layout, SIZE).k).toBe(2.5);
   });
 });

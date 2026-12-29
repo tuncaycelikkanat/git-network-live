@@ -1,16 +1,18 @@
-import { readFileSync, realpathSync } from 'fs';
-import { dirname, isAbsolute, relative, resolve } from 'path';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { createInterface } from 'readline';
 import {
   analyzeSnapshot,
   buildHealthReport,
   paginateFindings,
+  sanitizeUntrusted,
   sortFindings,
   VALID_RULE_IDS,
   type RuleId,
   type Severity,
 } from './findings';
 import { runDeepScan } from './deepScan';
+import { openRepository } from './repoAccess';
 import { collectRepoSnapshot } from './snapshotCollector';
 
 declare const __APP_VERSION__: string | undefined;
@@ -124,41 +126,11 @@ function asLimit(value: unknown, fallback: number, max = 10_000): number {
   return fallback;
 }
 
-function isSubpath(parentDir: string, candidatePath: string): boolean {
-  const rel = relative(parentDir, candidatePath);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
+const MAX_ERROR_CHARS = 1000;
 
-function resolveAllowedRepo(rawRepo: string, allowRoots?: string[]): { repoPath: string; ceilingDir?: string } {
-  if (rawRepo.includes('\0')) {
-    throw new Error('Invalid repository path');
-  }
-  const resolved = resolve(rawRepo);
-  let realRepo: string;
-  try {
-    realRepo = realpathSync(resolved);
-  } catch {
-    throw new Error(`Repository path does not exist: ${rawRepo}`);
-  }
-
-  if (!allowRoots || allowRoots.length === 0 || allowRoots.includes('*')) {
-    return { repoPath: realRepo };
-  }
-
-  for (const root of allowRoots) {
-    let realRoot: string;
-    try {
-      realRoot = realpathSync(resolve(root));
-    } catch {
-      continue;
-    }
-    if (isSubpath(realRoot, realRepo)) {
-      // Ceiling is parent of realRoot so git stops at realRoot itself and never climbs above it.
-      return { repoPath: realRepo, ceilingDir: dirname(realRoot) };
-    }
-  }
-
-  throw new Error('Repository path is outside allowed roots (pass --allow-root to permit this directory)');
+/** Error text can quote file names, config values and request arguments. */
+export function safeErrorText(error: unknown): string {
+  return sanitizeUntrusted(error instanceof Error ? error.message : String(error), MAX_ERROR_CHARS);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -216,21 +188,21 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
           return {
             jsonrpc: '2.0',
             id,
-            error: { code: -32602, message: `Unknown tool: ${name}` },
+            error: { code: -32602, message: `Unknown tool: ${sanitizeUntrusted(name)}` },
           };
         }
 
-        const { repoPath, ceilingDir } = resolveAllowedRepo(rawRepo, options.allowRoots);
+        const { repoPath, git } = await openRepository(rawRepo, options.allowRoots);
         const includeDeep = args.deep === true;
 
         if (name === 'health') {
           const snapshot = await collectRepoSnapshot(repoPath, {
             limit: asLimit(args.limit, 2000),
-            ceilingDir,
+            git,
           });
           const base = analyzeSnapshot(snapshot);
           const deep = includeDeep
-            ? await runDeepScan(snapshot, { includeConflictForecast: true })
+            ? await runDeepScan(snapshot, { includeConflictForecast: true, git })
             : {
                 findings: [],
                 skipped: [
@@ -273,7 +245,7 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
                 id,
                 result: {
                   isError: true,
-                  content: [{ type: 'text', text: `Unknown rule: ${String(args.rule)}` }],
+                  content: [{ type: 'text', text: `Unknown rule: ${sanitizeUntrusted(String(args.rule))}` }],
                 },
               };
             }
@@ -297,13 +269,13 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
 
           const snapshot = await collectRepoSnapshot(repoPath, {
             limit: asLimit(args.scan_limit, 2000),
-            ceilingDir,
+            git,
           });
           const base = analyzeSnapshot(snapshot);
           const allFindings = includeDeep
             ? sortFindings([
                 ...base.findings,
-                ...(await runDeepScan(snapshot, { includeConflictForecast: true })).findings,
+                ...(await runDeepScan(snapshot, { includeConflictForecast: true, git })).findings,
               ])
             : base.findings;
           const page = paginateFindings(allFindings, {
@@ -330,13 +302,13 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
         }
         const snapshot = await collectRepoSnapshot(repoPath, {
           limit: asLimit(args.limit, 2000),
-          ceilingDir,
+          git,
         });
         const base = analyzeSnapshot(snapshot);
         const allFindings = includeDeep
           ? sortFindings([
               ...base.findings,
-              ...(await runDeepScan(snapshot, { includeConflictForecast: true })).findings,
+              ...(await runDeepScan(snapshot, { includeConflictForecast: true, git })).findings,
             ])
           : base.findings;
         const match = allFindings.find((f) => f.id === findingId);
@@ -345,7 +317,10 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
           return {
             jsonrpc: '2.0',
             id,
-            result: { isError: true, content: [{ type: 'text', text: `Finding not found: ${findingId}${hint}` }] },
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Finding not found: ${sanitizeUntrusted(findingId)}${hint}` }],
+            },
           };
         }
         return {
@@ -359,7 +334,7 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
           id,
           result: {
             isError: true,
-            content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }],
+            content: [{ type: 'text', text: safeErrorText(error) }],
           },
         };
       }
@@ -368,7 +343,7 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
       return {
         jsonrpc: '2.0',
         id,
-        error: { code: -32601, message: `Method not found: ${req.method}` },
+        error: { code: -32601, message: `Method not found: ${sanitizeUntrusted(req.method)}` },
       };
   }
 }
@@ -454,7 +429,7 @@ export function startMcpStdioServer(
           `${JSON.stringify({
             jsonrpc: '2.0',
             id: safeId,
-            error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+            error: { code: -32603, message: safeErrorText(err) },
           })}\n`,
         );
       }

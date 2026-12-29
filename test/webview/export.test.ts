@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe('buildSvg', () => {
-  it('renders lanes, escaped labels, refs, merge rings and arrow markers', () => {
+  it('renders lanes, escaped labels, refs and merge rings', () => {
     const parent = commit({
       sha: '1111111111111111111111111111111111111111',
       authorName: 'A & B <C>',
@@ -51,9 +51,9 @@ describe('buildSvg', () => {
     expect(svg).toContain('viewBox="0 0 ');
     expect(svg).toContain('A &amp; B &lt;C&gt;');
     expect(svg).toContain('feature/one');
-    expect(svg).toContain('marker-end="url(#arrow-0)"');
+    expect(svg).toContain('+1');
     expect(svg).toContain('r="10"');
-    expect(svg).toContain('rotate(90,');
+    expect(svg).not.toContain('rotate(');
     expect(svg).toContain('#0d1117');
     expect(svg).toContain('#30363d');
     expect(svg).toContain('fill="#f0f6fc"');
@@ -93,9 +93,69 @@ describe('buildSvg', () => {
     const svg = buildSvg(layout([second, first]));
 
     expect(svg).not.toContain('NaN');
-    expect(svg).toContain('translate(214 0)');
+    expect(svg).toContain('translate(224 24)');
     expect(svg).toContain('L ');
     expect(svg).toContain('Q ');
+  });
+});
+
+describe('buildSvg labels', () => {
+  const hostile = `<img src=x onerror=alert(1)>"'&]]>`;
+  const parent = commit({ sha: '1'.repeat(40), authorName: hostile, authorKey: hostile, subject: hostile });
+  const side = commit({
+    sha: '3'.repeat(40),
+    parents: [parent.sha],
+    date: parent.date + 500,
+    refs: [hostile, `${hostile}-tag`],
+    refKinds: { [hostile]: 'local', [`${hostile}-tag`]: 'tag' },
+    subject: hostile,
+  });
+  const merged = commit({ sha: '4'.repeat(40), parents: [parent.sha], date: parent.date + 700 });
+  const head = commit({
+    sha: '2'.repeat(40),
+    parents: [parent.sha, merged.sha],
+    date: parent.date + 90 * 86_400_000,
+    refs: ['main'],
+    refKinds: { main: 'local' },
+    subject: `Merge branch '<b>old</b>'`,
+  });
+  const graph = buildGraphLayout([head, merged, side, parent], { layoutMode: 'branch' });
+
+  it.each([1, 0.6, 0.1])('is well formed and inert with hostile names at zoom %d', (zoom) => {
+    const svg = buildSvg(graph, {
+      zoom,
+      headSha: head.sha,
+      currentBranch: 'main',
+      forecasts: { [hostile]: { status: 'conflict', files: [hostile] } },
+    });
+    const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    expect(parsed.querySelector('parsererror')).toBeNull();
+    const names = new Set(Array.from(parsed.querySelectorAll('*'), (element) => element.tagName));
+    expect(
+      Array.from(names).filter(
+        (name) => !['svg', 'g', 'rect', 'line', 'path', 'circle', 'text', 'title'].includes(name),
+      ),
+    ).toEqual([]);
+    expect(svg).not.toContain('<img');
+    expect(svg).not.toContain('NaN');
+    expect(svg).not.toContain('Infinity');
+  });
+
+  it('marks the current branch, names merged branches and shows the pause', () => {
+    const svg = buildSvg(graph, { headSha: head.sha, currentBranch: 'main', showTags: false });
+    const texts = Array.from(
+      new DOMParser().parseFromString(svg, 'image/svg+xml').querySelectorAll('text'),
+      (element) => element.textContent,
+    );
+    expect(texts).toContain('main');
+    expect(texts).toContain('3 months');
+    expect(svg).toContain('font-weight="600">main<');
+    expect(svg).not.toContain('-tag');
+  });
+
+  it('ignores colors that are not plain hex values', () => {
+    const svg = buildSvg(buildGraphLayout([commit({ authorColor: 'red" onload="x' })]));
+    expect(svg).not.toContain('onload');
   });
 });
 

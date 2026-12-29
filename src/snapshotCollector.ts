@@ -1,119 +1,73 @@
-import { execFile } from 'child_process';
 import { stat } from 'fs/promises';
 import { resolve } from 'path';
 import { countCommits, getRepoInfo, loadCommits, shortRef } from './gitService';
+import { runGit, type GitRunOptions } from './gitRunner';
 import type { RefSnapshot, RepoSnapshot } from './findings';
-
-const READONLY_GIT_CONFIG = [
-  '--no-pager',
-  '--no-replace-objects',
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.pager=cat',
-  '-c',
-  'core.hooksPath=/dev/null',
-  '-c',
-  'diff.external=',
-  '-c',
-  'i18n.logOutputEncoding=UTF-8',
-  '-c',
-  'log.showSignature=false',
-  '-c',
-  'protocol.ext.allow=never',
-];
 
 const READONLY_ALLOWLIST = new Set(['rev-parse', 'for-each-ref', 'symbolic-ref']);
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
-function buildReadOnlyEnv(ceilingDir?: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    const upper = key.toUpperCase();
-    if (upper.startsWith('GIT_') || upper === 'SSH_ASKPASS') continue;
-    env[key] = value;
-  }
-  env.GIT_TERMINAL_PROMPT = '0';
-  env.GIT_OPTIONAL_LOCKS = '0';
-  env.GIT_PAGER = 'cat';
-  env.GIT_NO_LAZY_FETCH = '1';
-  env.LC_ALL = 'C';
-  env.LC_MESSAGES = 'C';
-  if (ceilingDir) env.GIT_CEILING_DIRECTORIES = ceilingDir;
-  return env;
+type ReadOnlyGit = (...args: string[]) => Promise<string>;
+
+function readOnlyGit(repoRoot: string, options: GitRunOptions): ReadOnlyGit {
+  return (...args) => {
+    if (!READONLY_ALLOWLIST.has(args[0])) {
+      return Promise.reject(new Error(`Disallowed read-only git subcommand: ${String(args[0])}`));
+    }
+    return runGit('read', repoRoot, args, { timeout: 30_000, ...options });
+  };
 }
 
-function execReadOnlyGit(cwd: string, args: string[], timeout = 30_000, ceilingDir?: string): Promise<string> {
-  const subcommand = args[0];
-  if (!subcommand || !READONLY_ALLOWLIST.has(subcommand)) {
-    return Promise.reject(new Error(`Disallowed read-only git subcommand: ${String(subcommand)}`));
-  }
-  return new Promise((resolvePromise, reject) => {
-    execFile(
-      'git',
-      [...READONLY_GIT_CONFIG, ...args],
-      { cwd, maxBuffer: 32 * 1024 * 1024, timeout, windowsHide: true, env: buildReadOnlyEnv(ceilingDir) },
-      (error, stdout, stderr) => {
-        if (error) {
-          reject(new Error((stderr || error.message || 'git command failed').trim()));
-          return;
-        }
-        resolvePromise(stdout);
-      },
-    );
-  });
-}
-
-async function resolveCommitSha(repoRoot: string, ref: string): Promise<string | null> {
+async function resolveCommitSha(git: ReadOnlyGit, ref: string): Promise<string | null> {
   try {
-    const out = (await execReadOnlyGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).trim();
+    const out = (await git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`)).trim();
     return SHA_RE.test(out) ? out : null;
   } catch {
     return null;
   }
 }
 
-async function detectDefaultBranch(repoRoot: string): Promise<{ name: string | null; sha: string | null }> {
+async function detectDefaultBranch(git: ReadOnlyGit): Promise<{ name: string | null; sha: string | null }> {
   try {
-    const sym = (await execReadOnlyGit(repoRoot, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim();
+    const sym = (await git('symbolic-ref', 'refs/remotes/origin/HEAD')).trim();
     if (sym) {
-      const shortName = sym.replace(/^origin\//, '');
-      const localSha = await resolveCommitSha(repoRoot, `refs/heads/${shortName}`);
+      const shortName = sym.replace(/^refs\/remotes\/origin\//, '');
+      const localSha = await resolveCommitSha(git, `refs/heads/${shortName}`);
       if (localSha) return { name: shortName, sha: localSha };
-      const remoteSha = await resolveCommitSha(repoRoot, `refs/remotes/${sym}`);
+      const remoteSha = await resolveCommitSha(git, sym);
       if (remoteSha) return { name: shortName, sha: remoteSha };
     }
   } catch {
     // Fall back to checking local and remote branch names below.
   }
 
-  const localRefs = (await execReadOnlyGit(repoRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']))
+  const localRefs = (await git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads'))
     .split('\n')
     .map((r) => r.trim())
     .filter(Boolean);
   const localSet = new Set(localRefs);
   for (const candidate of ['main', 'master', 'develop']) {
     if (localSet.has(candidate)) {
-      const sha = await resolveCommitSha(repoRoot, `refs/heads/${candidate}`);
+      const sha = await resolveCommitSha(git, `refs/heads/${candidate}`);
       if (sha) return { name: candidate, sha };
     }
   }
   if (localRefs[0]) {
-    const sha = await resolveCommitSha(repoRoot, `refs/heads/${localRefs[0]}`);
+    const sha = await resolveCommitSha(git, `refs/heads/${localRefs[0]}`);
     if (sha) return { name: localRefs[0], sha };
   }
 
   // Detached-HEAD CI checkouts may have only remote-tracking refs (e.g. origin/main).
   for (const candidate of ['main', 'master', 'develop']) {
-    const remoteSha = await resolveCommitSha(repoRoot, `refs/remotes/origin/${candidate}`);
+    const remoteSha = await resolveCommitSha(git, `refs/remotes/origin/${candidate}`);
     if (remoteSha) return { name: candidate, sha: remoteSha };
   }
   return { name: null, sha: null };
 }
 
-async function readFetchedAt(repoRoot: string): Promise<string | null> {
+async function readFetchedAt(git: ReadOnlyGit, repoRoot: string): Promise<string | null> {
   try {
-    const rel = (await execReadOnlyGit(repoRoot, ['rev-parse', '--git-path', 'FETCH_HEAD'])).trim();
+    const rel = (await git('rev-parse', '--git-path', 'FETCH_HEAD')).trim();
     if (!rel) return null;
     const s = await stat(resolve(repoRoot, rel));
     return s.mtime.toISOString();
@@ -123,7 +77,7 @@ async function readFetchedAt(repoRoot: string): Promise<string | null> {
 }
 
 async function collectRefs(
-  repoRoot: string,
+  git: ReadOnlyGit,
   defaultSha: string | null,
 ): Promise<{ refs: RefSnapshot[]; aheadBehindSupported: boolean }> {
   const baseFields =
@@ -134,18 +88,14 @@ async function collectRefs(
 
   if (defaultSha && SHA_RE.test(defaultSha)) {
     try {
-      raw = await execReadOnlyGit(repoRoot, [
-        'for-each-ref',
-        `--format=${baseFields}%09%(ahead-behind:${defaultSha})`,
-        ...refSpaces,
-      ]);
+      raw = await git('for-each-ref', `--format=${baseFields}%09%(ahead-behind:${defaultSha})`, ...refSpaces);
       aheadBehindSupported = true;
     } catch {
       // Git < 2.41 does not support %(ahead-behind:<committish>).
-      raw = await execReadOnlyGit(repoRoot, ['for-each-ref', `--format=${baseFields}`, ...refSpaces]);
+      raw = await git('for-each-ref', `--format=${baseFields}`, ...refSpaces);
     }
   } else {
-    raw = await execReadOnlyGit(repoRoot, ['for-each-ref', `--format=${baseFields}`, ...refSpaces]);
+    raw = await git('for-each-ref', `--format=${baseFields}`, ...refSpaces);
   }
 
   const refs: RefSnapshot[] = [];
@@ -185,23 +135,22 @@ async function collectRefs(
 
 export async function collectRepoSnapshot(
   repoPath: string,
-  options: { limit?: number; ceilingDir?: string } = {},
+  options: { limit?: number; git?: GitRunOptions } = {},
 ): Promise<RepoSnapshot> {
-  const info = await getRepoInfo(repoPath);
+  const info = await getRepoInfo(repoPath, options.git);
   if (!info.isRepo) {
     throw new Error(`Not a git repository: ${repoPath}`);
   }
+  const git = readOnlyGit(info.repoRoot, options.git ?? {});
   const limit = Math.max(1, Math.min(10_000, options.limit ?? 2000));
   const [defaultInfo, shallowRaw, fetchedAt, commits, totalCommits] = await Promise.all([
-    detectDefaultBranch(info.repoRoot),
-    execReadOnlyGit(info.repoRoot, ['rev-parse', '--is-shallow-repository'], 30_000, options.ceilingDir).catch(
-      () => 'false',
-    ),
-    readFetchedAt(info.repoRoot),
-    loadCommits(info.repoRoot, limit, 0),
-    countCommits(info.repoRoot),
+    detectDefaultBranch(git),
+    git('rev-parse', '--is-shallow-repository').catch(() => 'false'),
+    readFetchedAt(git, info.repoRoot),
+    loadCommits(info.repoRoot, limit, 0, options.git),
+    countCommits(info.repoRoot, options.git),
   ]);
-  const { refs, aheadBehindSupported } = await collectRefs(info.repoRoot, defaultInfo.sha);
+  const { refs, aheadBehindSupported } = await collectRefs(git, defaultInfo.sha);
   return {
     repoRoot: info.repoRoot,
     defaultBranch: defaultInfo.name,

@@ -4,9 +4,9 @@ import {
   EMPTY_TREE,
   blobToBase64,
   clamp,
-  clampViewportToBounds,
   formatDate,
   initials,
+  plural,
   relativeDate,
   shortSha,
   statusLabel,
@@ -78,32 +78,20 @@ describe('utils', () => {
     expect(EMPTY_TREE).toBe('4b825dc642cb6eb9a060e54bf8d69288fbee4904');
   });
 
-  it('centers small graphs and strictly clamps large graphs inside viewport bounds', () => {
-    // Small graph fits inside viewport -> centered and locked regardless of pan offset
-    expect(
-      clampViewportToBounds({ x: 9999, y: -9999, k: 1 }, { width: 300, height: 200 }, { width: 800, height: 600 }, 48),
-    ).toEqual({ x: 250, y: 200, k: 1 });
+  it('never rounds a commit that is almost a year old down to zero years', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-01T12:00:00.000Z'));
+    const daysAgo = (days: number) => relativeDate(Date.now() - days * 86_400_000);
+    expect(daysAgo(359)).toBe('11mo ago');
+    expect(daysAgo(360)).toBe('11mo ago');
+    expect(daysAgo(364)).toBe('11mo ago');
+    expect(daysAgo(365)).toBe('1y ago');
+  });
 
-    // Large graph exceeds viewport -> clamped to ±pad margin
-    expect(
-      clampViewportToBounds({ x: 500, y: 500, k: 1 }, { width: 2000, height: 1000 }, { width: 800, height: 600 }, 48),
-    ).toEqual({ x: 48, y: 48, k: 1 });
-    expect(
-      clampViewportToBounds(
-        { x: -5000, y: -5000, k: 1 },
-        { width: 2000, height: 1000 },
-        { width: 800, height: 600 },
-        48,
-      ),
-    ).toEqual({ x: 800 - 2000 - 48, y: 600 - 1000 - 48, k: 1 });
-
-    // Zoom factor is clamped to [0.2, 4]
-    expect(
-      clampViewportToBounds({ x: 0, y: 0, k: 99 }, { width: 100, height: 100 }, { width: 800, height: 600 }, 48).k,
-    ).toBe(4);
-    expect(
-      clampViewportToBounds({ x: 0, y: 0, k: 0.01 }, { width: 100, height: 100 }, { width: 800, height: 600 }, 48).k,
-    ).toBe(0.2);
+  it('picks the singular or plural form', () => {
+    expect(plural(1, 'commit')).toBe('1 commit');
+    expect(plural(0, 'commit')).toBe('0 commits');
+    expect(plural(2, 'match', 'matches')).toBe('2 matches');
   });
 });
 

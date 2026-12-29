@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { AUTHOR_COLORS } from '../src/authorNormalizer';
-import { BRANCH_COLORS_DARK, buildGraphLayout, type LayoutCommit } from '../src/graphLayout';
+import {
+  BRANCH_COLORS_DARK,
+  branchNameFromMerge,
+  buildGraphLayout,
+  buildTimeAxis,
+  estimateTextWidth,
+  fitText,
+  formatGap,
+  labelHeight,
+  nodeRadius,
+  placeRailNames,
+  placeRefLabels,
+  verticalScale,
+  type GraphLayout,
+  type LayoutCommit,
+} from '../src/graphLayout';
 
 const base = (overrides: Partial<LayoutCommit>): LayoutCommit => ({
   sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -708,5 +723,185 @@ describe('graphLayout', () => {
     expect(c3).not.toBe(BRANCH_COLORS_DARK[2]);
     expect(c1).not.toBe(c2);
     expect(c2).not.toBe(c3);
+  });
+});
+
+describe('graph shapes', () => {
+  const HOUR = 3_600_000;
+  const id = (name: string) => name.padEnd(40, '0');
+  const make = (name: string, parents: string[], hours: number, refs: string[] = [], subject = name) =>
+    base({
+      sha: id(name),
+      parents: parents.map(id),
+      date: 1_700_000_000_000 + hours * HOUR,
+      refs,
+      refKinds: Object.fromEntries(refs.map((ref) => [ref, ref.startsWith('v') ? 'tag' : 'local'])),
+      subject,
+    });
+
+  /** Many long-lived branches, merges in both directions, an octopus, a skewed clock and missing parents. */
+  const busy = (): LayoutCommit[] => {
+    const commits: LayoutCommit[] = [make('root', ['gone'], 0)];
+    let trunk = 'root';
+    const tips = Array.from({ length: 24 }, (_, i) => {
+      commits.push(make(`b${i}x0`, ['root'], 1 + i));
+      return `b${i}x0`;
+    });
+    for (let step = 1; step < 40; step += 1) {
+      const i = (step * 7) % tips.length;
+      const next = `b${i}x${step}`;
+      const parents = step % 5 === 0 ? [tips[i], trunk] : [tips[i]];
+      commits.push(make(next, parents, step === 11 ? -500 : 30 + step * 3));
+      tips[i] = next;
+      const merged = step % 9 === 0 ? [trunk, tips[1], tips[2], tips[3]] : [trunk];
+      commits.push(make(`m${step}x`, merged, 31 + step * 3));
+      trunk = `m${step}x`;
+    }
+    commits.push(make('late', [trunk], 24 * 60, ['main', 'v1.0']));
+    tips.forEach((tip, i) => {
+      const commit = commits.find((item) => item.sha === id(tip))!;
+      commit.refs = [`feature/some-long-branch-name-${i}`];
+      commit.refKinds = { [commit.refs[0]]: 'local' };
+    });
+    return commits.reverse();
+  };
+
+  /** Commits that a line touches without being one of its two ends. */
+  const strangers = (layout: GraphLayout) => {
+    const nodes = Array.from(layout.nodes.values());
+    return layout.edges.flatMap(({ from, to, points }) =>
+      nodes.filter((node) => {
+        if (node.sha === from || node.sha === to) return false;
+        for (let i = 0; i + 3 < points.length; i += 2) {
+          const [x0, y0, x1, y1] = points.slice(i, i + 4);
+          const insideX = node.x > Math.min(x0, x1) - 8 && node.x < Math.max(x0, x1) + 8;
+          const insideY = node.y > Math.min(y0, y1) - 8 && node.y < Math.max(y0, y1) + 8;
+          if (insideX && insideY) return true;
+        }
+        return false;
+      }),
+    );
+  };
+
+  it.each(['branch', 'author'] as const)('never draws a line through an unrelated commit (%s)', (layoutMode) => {
+    const layout = buildGraphLayout(busy(), { layoutMode });
+    expect(strangers(layout)).toEqual([]);
+    expect(new Set(Array.from(layout.nodes.values(), (node) => node.x)).size).toBe(layout.nodes.size);
+    for (const edge of layout.edges) {
+      expect(layout.nodes.get(edge.from)!.x).toBeLessThan(layout.nodes.get(edge.to)!.x);
+      expect(edge.path).not.toContain('NaN');
+    }
+  });
+
+  it('connects every parent of an octopus merge and reads the names of the merged branches', () => {
+    const layout = buildGraphLayout(
+      [
+        make('m', ['a', 'x', 'y', 'z'], 5, ['main'], "Merge branches 'one', 'two' and 'three'"),
+        make('z', ['a'], 4),
+        make('y', ['a'], 3),
+        make('x', ['a'], 2),
+        make('a', [], 1),
+      ],
+      { layoutMode: 'branch' },
+    );
+    expect(layout.edges.filter((edge) => edge.to === id('m'))).toHaveLength(4);
+    const names = Object.fromEntries(layout.segments.map((segment) => [segment.sha, segment.label]));
+    expect(names).toMatchObject({ [id('x')]: 'one', [id('y')]: 'two', [id('z')]: 'three' });
+    expect(layout.segments.find((segment) => segment.label === 'one')?.inferred).toBe(true);
+    expect(layout.segments.find((segment) => segment.label === 'main')?.inferred).toBe(false);
+  });
+
+  it('marks commits whose parents are not loaded', () => {
+    const layout = buildGraphLayout([make('b', ['a'], 2), make('a', ['gone'], 1)], { layoutMode: 'branch' });
+    expect(layout.stubs.map((stub) => stub.sha)).toEqual([id('a')]);
+  });
+
+  it('puts the longest line first when there is no main or develop', () => {
+    const layout = buildGraphLayout(
+      [make('t3', ['t2'], 5, ['trunk']), make('t2', ['t1'], 4), make('f', ['t1'], 3, ['feature/x']), make('t1', [], 1)],
+      { layoutMode: 'branch' },
+    );
+    expect(layout.nodes.get(id('t3'))!.railIndex).toBe(0);
+    expect(layout.nodes.get(id('f'))!.railIndex).toBe(1);
+  });
+
+  it('gives neighbouring rails different colors', () => {
+    const layout = buildGraphLayout(busy(), { layoutMode: 'branch' });
+    for (const a of layout.segments) {
+      for (const b of layout.segments) {
+        if (b.rail === a.rail + 1 && a.minX < b.maxX && b.minX < a.maxX) expect(a.color).not.toBe(b.color);
+      }
+    }
+  });
+
+  it('survives a cycle in malformed input', () => {
+    const layout = buildGraphLayout([make('a', ['b'], 1), make('b', ['a'], 2), make('c', ['c'], 3)]);
+    expect(layout.nodes.size).toBe(3);
+  });
+
+  it('reads branch names from merge subjects', () => {
+    expect(branchNameFromMerge("Merge branch 'fix/a' into develop", 1)).toBe('fix/a');
+    expect(branchNameFromMerge("Merge remote-tracking branch 'origin/fix/a'", 1)).toBe('fix/a');
+    expect(branchNameFromMerge('Merge pull request #12 from someone/fix/a', 1)).toBe('fix/a');
+    expect(branchNameFromMerge('Merged in fix/a (pull request #3)', 1)).toBe('fix/a');
+    expect(branchNameFromMerge("Merge branch 'main' of github.com:a/b", 1)).toBeUndefined();
+    expect(branchNameFromMerge('Ship it', 1)).toBeUndefined();
+  });
+
+  it.each([2.5, 1.3, 1, 0.8, 0.5, 0.36, 0.2, 0.05])('keeps labels off commits and off each other at zoom %d', (k) => {
+    const layout = buildGraphLayout(busy(), { layoutMode: 'branch' });
+    const labels = placeRefLabels(layout, { k, headSha: id('late'), currentBranch: 'main' });
+    expect(labels.find((label) => label.sha === id('late'))?.chips[0]).toMatchObject({ name: 'main', current: true });
+    // Branches keep their names when zoomed out. The few that are merged on have no free rail beside the tip.
+    if (k < 1) expect(labels.length).toBeGreaterThanOrEqual(21);
+    const radius = nodeRadius(k);
+    const half = labelHeight(k) / 2 - 0.5;
+    for (const [i, a] of labels.entries()) {
+      for (const node of layout.nodes.values()) {
+        const apart =
+          Math.abs(node.y * verticalScale(k) - a.y) >= radius + half ||
+          node.x * k + radius <= a.x ||
+          node.x * k - radius >= a.x + a.width;
+        if (a.sha !== id('late')) expect(apart, `${a.chips[0].name} over ${node.sha}`).toBe(true);
+      }
+      for (const b of labels.slice(i + 1)) {
+        expect(Math.abs(a.y - b.y) >= half * 2 || a.x + a.width <= b.x || b.x + b.width <= a.x).toBe(true);
+      }
+    }
+  });
+
+  it('holds branch names at the left edge until the branch ends', () => {
+    const layout = buildGraphLayout(busy(), { layoutMode: 'branch' });
+    const main = layout.nodes.get(id('late'))!;
+    const at = (left: number) =>
+      placeRailNames(layout, [], { k: 1, left, right: left + 500 }).find((name) => name.segment.sha === main.sha);
+    expect(at(600)?.x).toBe(606);
+    expect(at(900)?.x).toBe(906);
+    expect(at(main.x - 20)).toBeUndefined();
+  });
+
+  it('shortens text to the room there is', () => {
+    expect(fitText('short', 100)).toBe('short');
+    const cut = fitText('feature/billing-token-refresh-60', 100, estimateTextWidth, true);
+    expect(cut).toMatch(/^feat.*….*-60$/);
+    expect(estimateTextWidth(cut)).toBeLessThanOrEqual(100);
+    expect(fitText('anything', 1)).toBe('');
+  });
+
+  it('writes dates and pauses on the axis without overlaps', () => {
+    const commits = busy();
+    const layout = buildGraphLayout(commits, { layoutMode: 'branch' });
+    expect(layout.gaps.length).toBeGreaterThan(0);
+    const ticks = buildTimeAxis(layout, 1);
+    expect(ticks.some((tick) => tick.kind === 'gap')).toBe(true);
+    const dates = ticks.filter((tick) => tick.kind === 'date');
+    dates.slice(1).forEach((tick, i) => expect(tick.x - dates[i].x).toBeGreaterThan(50));
+    expect(buildTimeAxis(layout, 0.05).length).toBeLessThan(ticks.length);
+    expect([2, 14, 90, 800].map((days) => formatGap(days * 86_400))).toEqual([
+      '2 days',
+      '2 weeks',
+      '3 months',
+      '2 years',
+    ]);
   });
 });

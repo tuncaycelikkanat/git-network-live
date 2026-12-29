@@ -48,7 +48,7 @@ const initRepo = (): string => {
 };
 
 afterEach(() => {
-  while (repos.length > 0) rmSync(repos.pop()!, { recursive: true, force: true });
+  while (repos.length > 0) rmSync(repos.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 });
 
 describe('createNonce / getWebviewHtml / createGraphPanel', () => {

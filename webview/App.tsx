@@ -1,868 +1,739 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type {
-  Commit,
-  ExtensionSettings,
-  FileChange,
-  HostThemeKind,
-  HostToWebview,
-  ThemePreference,
-  Viewport,
-  WebviewToHost,
-} from '../src/types';
-import { buildGraphLayout, type LayoutCommit, type LayoutMode } from '../src/graphLayout';
-import { Toolbar, type AuthorOption, type LabelMode } from './components/Toolbar';
-import { NetworkCanvas } from './NetworkCanvas';
-import { Minimap } from './components/Minimap';
-import { Tooltip } from './components/Tooltip';
-import { CommitDrawer } from './components/CommitDrawer';
-import { ContextMenu, type ContextAction } from './components/ContextMenu';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { Commit, FileChange, ThemePreference, Viewport } from '../src/types';
+import { buildGraphLayout } from '../src/graphLayout';
+import type { MenuTarget, PaneProps, RevealRequest } from './contracts';
+import { CommitList } from './components/CommitList';
+import { ContextMenu } from './components/ContextMenu';
+import { DetailsPanel, type DetailsContent } from './components/DetailsPanel';
+import { DockPanel } from './components/DockPanel';
 import { FindingsPanel } from './components/FindingsPanel';
-import type { Finding } from '../src/findings';
-import { buildSvg, exportPng } from './export';
+import { Minimap } from './components/Minimap';
+import { OperationBanner } from './components/OperationBanner';
+import { ShortcutHelp } from './components/ShortcutHelp';
+import { Splitter } from './components/Splitter';
+import { Message, SkeletonRows } from './components/States';
+import { StatusLine } from './components/StatusLine';
+import { Toast } from './components/Toast';
+import { Toolbar, type AuthorOption, type RefOption } from './components/Toolbar';
+import { reachableFrom, useCommitFilters } from './hooks/useCommitFilters';
+import { useExport } from './hooks/useExport';
+import { useFindings } from './hooks/useFindings';
+import { useForecasts } from './hooks/useForecasts';
+import { useHistorySearch } from './hooks/useHistorySearch';
+import { useHost } from './hooks/useHost';
+import { useMatches } from './hooks/useMatches';
+import { usePaneSizes } from './hooks/usePaneSizes';
+import { useRepository } from './hooks/useRepository';
+import { useSelection } from './hooks/useSelection';
+import { useShortcuts } from './hooks/useShortcuts';
+import { useToast } from './hooks/useToast';
+import { NO_FILTERS, useViewPrefs } from './hooks/useViewPrefs';
+import {
+  busyReason,
+  commitMenu,
+  fileMenu,
+  refMenu,
+  stashMenu,
+  workingMenu,
+  type MenuContext,
+  type MenuEntry,
+} from './menus';
+import { NetworkCanvas } from './NetworkCanvas';
 import { applyThemeToDocument, normalizeThemePreference, resolveEffectiveTheme } from './theme';
-import { blobToBase64, formatDate, initials } from './utils';
+import { shortSha } from './utils';
 
-interface VsCodeApi {
-  postMessage(message: WebviewToHost): void;
-  getState(): unknown;
-  setState(state: unknown): void;
-}
-
-declare function acquireVsCodeApi(): VsCodeApi;
-
-interface Toast {
-  id: number;
-  message: string;
-  level: 'info' | 'warn' | 'error';
-}
-
-interface ContextMenuState {
+interface OpenMenu {
   x: number;
   y: number;
-  commit: Commit;
-  targetRef: string;
+  title: string;
+  code?: string;
+  entries: MenuEntry[];
+}
+
+const REF_ORDER = { local: 0, remote: 1, tag: 2 } as const;
+
+/** Loaded commits, then older ones that search found or that are pinned because they are selected. */
+function withOlder(commits: Commit[], older: Commit[]): Commit[] {
+  if (older.length === 0) return commits;
+  const known = new Set(commits.map((commit) => commit.sha));
+  const extra: Commit[] = [];
+  for (const commit of older) {
+    if (known.has(commit.sha)) continue;
+    known.add(commit.sha);
+    extra.push(commit);
+  }
+  return extra.length > 0 ? [...commits, ...extra.sort((a, b) => b.date - a.date)] : commits;
 }
 
 export function App() {
-  const vscode = useRef<VsCodeApi | null>(null);
-  if (!vscode.current) vscode.current = acquireVsCodeApi();
+  const host = useHost();
+  const repo = useRepository(host);
+  const { commits, data, config, working } = repo;
+  const headSha = data?.headSha ?? null;
+  const currentBranch = data?.branch ?? null;
+  const [prefs, patchPrefs] = useViewPrefs(host, repo.currentRepo ?? data?.repoName ?? '');
+  const findings = useFindings(host);
+  const { toast, show: showToast, close: closeToast, act } = useToast(host, working, data !== null);
+  const forecasts = useForecasts(host, { commits, headSha, branch: currentBranch, forecast: repo.forecast });
 
-  const [config, setConfig] = useState<ExtensionSettings | null>(null);
-  const [commits, setCommits] = useState<Commit[]>([]);
-  const [totalCommits, setTotalCommits] = useState(0);
-  const [loadedCommits, setLoadedCommits] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [headSha, setHeadSha] = useState<string | null>(null);
-  const [currentBranch, setCurrentBranch] = useState<string | null>(null);
-  const [lastUpdate, setLastUpdate] = useState<number | null>(null);
+  // ---------- commits, search and selection ----------
 
   const [search, setSearch] = useState('');
-  const [authorFilter, setAuthorFilter] = useState<Set<string>>(new Set());
-  const [branchFilter, setBranchFilter] = useState<Set<string>>(new Set());
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [showFilters, setShowFilters] = useState(false);
-  const [showFindings, setShowFindings] = useState(false);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [suppressedIds, setSuppressedIds] = useState<Set<string>>(new Set());
-  const [showAuthors, setShowAuthors] = useState(true);
-  const [showMinimap, setShowMinimap] = useState(true);
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('branch');
-  const [labelMode, setLabelMode] = useState<LabelMode>('on');
-  const [showTags, setShowTags] = useState(true);
-  const [highlightedAuthor, setHighlightedAuthor] = useState<string | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [selectedSha, setSelectedSha] = useState<string | null>(null);
-  const [compareA, setCompareA] = useState<string | null>(null);
-  const [compareB, setCompareB] = useState<string | null>(null);
-  const [files, setFiles] = useState<FileChange[] | null>(null);
-  const [compareFiles, setCompareFiles] = useState<FileChange[] | null>(null);
-  const [filesError, setFilesError] = useState<string | null>(null);
-  const [compareError, setCompareError] = useState<string | null>(null);
-
-  const [hovered, setHovered] = useState<{ commit: Commit | null; x: number; y: number }>({
-    commit: null,
-    x: 0,
-    y: 0,
-  });
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const [toast, setToast] = useState<Toast | null>(null);
-  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 1 });
-  const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
-  const [focusToken, setFocusToken] = useState(0);
-  const [focusTarget, setFocusTarget] = useState<{ sha: string; seq: number } | null>(null);
-  const [fitToken, setFitToken] = useState(1);
-  const [themePreference, setThemePreference] = useState<ThemePreference>('auto');
-  const [hostThemeKind, setHostThemeKind] = useState<HostThemeKind | undefined>(undefined);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const initialFocusDone = useRef(false);
-
-  const selectedShaRef = useRef<string | null>(null);
-  const commitsRef = useRef<Commit[]>([]);
-  const compareRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
-  const filesRef = useRef<FileChange[] | null>(null);
-  const compareFilesRef = useRef<FileChange[] | null>(null);
-
-  const resolvedTheme = useMemo(
-    () => resolveEffectiveTheme(themePreference, hostThemeKind),
-    [themePreference, hostThemeKind],
+  const query = search.trim();
+  const history = useHistorySearch(host, { query, commits, hasMore: data?.hasMore ?? false, branches: prefs.branches });
+  const pinned = useRef<Commit[]>([]);
+  const knownCommits = useMemo(
+    () => withOlder(commits, [...(history.results?.commits ?? []), ...pinned.current]),
+    [commits, history.results],
   );
-  const isDarkTheme = resolvedTheme.isDark;
+  const selection = useSelection(host, knownCommits);
+  const { selectedSha, compareA, compareB, comparing, clear: clearSelection } = selection;
+  const { listCommits, loadedCommits, loaded } = useCommitFilters({ commits, knownCommits, prefs });
 
-  useEffect(() => {
-    commitsRef.current = commits;
-  }, [commits]);
+  // Loaded commits are never pinned, so one that leaves the repository (an amend, for example) leaves the view too.
+  pinned.current = knownCommits.filter(
+    (commit) => !loaded.has(commit.sha) && [selectedSha, compareA, compareB].includes(commit.sha),
+  );
 
-  useEffect(() => {
-    selectedShaRef.current = selectedSha;
-  }, [selectedSha]);
+  const bySha = useMemo(() => new Map(knownCommits.map((commit) => [commit.sha, commit])), [knownCommits]);
+  const childrenOf = useMemo(() => {
+    const map = new Map<string, Commit[]>();
+    for (const commit of knownCommits) {
+      for (const parent of commit.parents) {
+        const list = map.get(parent);
+        if (list) list.push(commit);
+        else map.set(parent, [commit]);
+      }
+    }
+    return map;
+  }, [knownCommits]);
+  const headHistory = useMemo(() => reachableFrom(commits, (commit) => commit.sha === headSha), [commits, headSha]);
 
-  useEffect(() => {
-    compareRef.current = { a: compareA, b: compareB };
-  }, [compareA, compareB]);
-
-  useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
-
-  useEffect(() => {
-    compareFilesRef.current = compareFiles;
-  }, [compareFiles]);
-
-  const showToast = useCallback((message: string, level: Toast['level'] = 'info') => {
-    setToast({ id: Date.now(), message, level });
+  const [reveal, setReveal] = useState<RevealRequest | null>(null);
+  const revealCommit = useCallback((sha: string, ifHidden = true) => {
+    setReveal((previous) => ({ sha, seq: (previous?.seq ?? 0) + 1, ifHidden }));
   }, []);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 5000);
-    return () => clearTimeout(timer);
-  }, [toast]);
+  const { matches, matchCount, activeMatch, activeIndex, step } = useMatches({
+    query,
+    commits: listCommits,
+    historyCommits: history.results?.commits,
+    selectedSha,
+    onReveal: revealCommit,
+  });
+  const olderMatches = useMemo(
+    () => (matches ? [...matches].filter((sha) => !loaded.has(sha)).length : 0),
+    [matches, loaded],
+  );
+  const filtered = Boolean(prefs.branches.length || prefs.authors.length || prefs.dateFrom || prefs.dateTo);
+  const clearFilters = useCallback(() => patchPrefs(NO_FILTERS), [patchPrefs]);
+  const rows = useMemo(
+    () => (prefs.onlyMatches && matches ? listCommits.filter((commit) => matches.has(commit.sha)) : listCommits),
+    [listCommits, matches, prefs.onlyMatches],
+  );
 
-  useEffect(() => {
-    applyThemeToDocument(themePreference, hostThemeKind);
-  }, [themePreference, hostThemeKind]);
+  // ---------- theme ----------
 
+  const [themePreference, setThemePreference] = useState<ThemePreference>('auto');
   useEffect(() => {
-    document.body.classList.toggle('is-fullscreen', fullscreen);
-  }, [fullscreen]);
+    if (config) setThemePreference(normalizeThemePreference(config.theme));
+  }, [config]);
+  const hostThemeKind = config?.hostThemeKind;
+  const theme = useMemo(() => resolveEffectiveTheme(themePreference, hostThemeKind), [themePreference, hostThemeKind]);
+  useEffect(() => applyThemeToDocument(themePreference, hostThemeKind), [themePreference, hostThemeKind]);
 
+  // ---------- network ----------
+
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 1 });
+  const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
+  const [fitToken, setFitToken] = useState(0);
+  const [latestToken, setLatestToken] = useState(0);
   useEffect(() => {
-    const handler = (event: MessageEvent) => {
-      const message = event.data as HostToWebview;
-      if (!message || typeof message !== 'object') return;
-      switch (message.type) {
-        case 'init':
-          setConfig(message.config);
-          setCommits(message.data.commits);
-          setTotalCommits(message.data.totalCommits);
-          setLoadedCommits(message.data.loadedCommits);
-          setHasMore(message.data.hasMore);
-          setHeadSha(message.data.headSha);
-          setCurrentBranch(message.data.branch);
-          setLastUpdate(Date.now());
-          setThemePreference(normalizeThemePreference(message.config.theme));
-          setHostThemeKind(message.config.hostThemeKind);
-          setLoadingMore(false);
-          setFocusToken((token) => token + 1);
-          break;
-        case 'update':
-          setConfig(message.config);
-          setTotalCommits(message.data.totalCommits);
-          setLoadedCommits(message.data.loadedCommits);
-          setHasMore(message.data.hasMore);
-          setHeadSha(message.data.headSha);
-          setCurrentBranch(message.data.branch);
-          setLastUpdate(Date.now());
-          setThemePreference(normalizeThemePreference(message.config.theme));
-          setHostThemeKind(message.config.hostThemeKind);
-          setLoadingMore(false);
-          if (message.appended) {
-            setCommits((previous) => {
-              const seen = new Set(previous.map((commit) => commit.sha));
-              const merged = [...previous];
-              for (const commit of message.data.commits) {
-                if (!seen.has(commit.sha)) {
-                  seen.add(commit.sha);
-                  merged.push(commit);
-                }
-              }
-              return merged;
-            });
-          } else {
-            setCommits(message.data.commits);
-          }
-          break;
-        case 'commitFiles':
-          if (selectedShaRef.current === message.sha) {
-            setFilesError(null);
-            setFiles(message.files);
-          }
-          break;
-        case 'compareFiles':
-          if (compareRef.current.a === message.a && compareRef.current.b === message.b) {
-            setCompareError(null);
-            setCompareFiles(message.files);
-          }
-          break;
-        case 'findings':
-          setFindings(message.findings);
-          setSuppressedIds(new Set(message.suppressed));
-          break;
-        case 'toast':
-          showToast(message.message, message.level);
-          break;
-        case 'exportSaved':
-          showToast(message.message);
-          break;
-        case 'exportError':
-          showToast(message.message, 'error');
-          break;
-        case 'error':
-          setLoadingMore(false);
-          if (selectedShaRef.current && !filesRef.current) setFilesError(message.message);
-          if (compareRef.current.a && compareRef.current.b && !compareFilesRef.current) {
-            setCompareError(message.message);
-          }
-          showToast(message.message, 'error');
-          break;
+    if (repo.loads === 0) return;
+    // A full load can be another repository, so nothing about the old commits applies.
+    setLatestToken((token) => token + 1);
+    setSearch('');
+    clearSelection();
+  }, [repo.loads, clearSelection]);
+
+  const buildLayout = useCallback(
+    () =>
+      buildGraphLayout(loadedCommits, {
+        layoutMode: prefs.layoutMode,
+        showRemoteRefs: config?.showRemoteRefs ?? true,
+        dedupeTrackingRefs: config?.dedupeTrackingRefs ?? true,
+        minSlotPx: 40,
+      }),
+    [loadedCommits, prefs.layoutMode, config?.showRemoteRefs, config?.dedupeTrackingRefs],
+  );
+  const networkVisible = prefs.view !== 'list';
+  const layout = useMemo(() => (networkVisible ? buildLayout() : null), [networkVisible, buildLayout]);
+  const exportNetwork = useExport(host, {
+    getLayout: () => layout ?? buildLayout(),
+    options: {
+      dark: theme.isDark,
+      palette: theme.palette,
+      showTags: prefs.showTags,
+      headSha,
+      currentBranch,
+      forecasts,
+    },
+    onError: (message) => showToast(message, 'error'),
+  });
+
+  // ---------- details and health ----------
+
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [focusToken, setFocusToken] = useState(0);
+  const panesRef = useRef<HTMLDivElement>(null);
+  const sizes = usePaneSizes(prefs, patchPrefs, panesRef);
+  const selectedCommit = selectedSha ? (bySha.get(selectedSha) ?? null) : null;
+  const detailsOpen = !healthOpen && Boolean(comparing || selectedCommit || (selection.workingSelected && working));
+  const dockOpen = healthOpen || detailsOpen;
+
+  // Opening the dock shrinks the panes, which can push the selected commit out of view.
+  const selectedRef = useRef(selectedSha);
+  selectedRef.current = selectedSha;
+  useEffect(() => {
+    if (!dockOpen) return;
+    const frame = requestAnimationFrame(() => selectedRef.current && revealCommit(selectedRef.current));
+    return () => cancelAnimationFrame(frame);
+  }, [dockOpen, sizes.dock, revealCommit]);
+
+  const focusPane = () =>
+    panesRef.current?.querySelector<HTMLElement>('[tabindex="0"]:not([role="separator"])')?.focus();
+
+  const closeDock = () => {
+    const hadFocus = document.activeElement?.closest('.dock') !== null;
+    if (healthOpen) setHealthOpen(false);
+    else clearSelection();
+    if (hadFocus) focusPane();
+  };
+
+  const { select, selectWorking, toggleCompare, compare } = selection;
+  const selectCommit = useCallback(
+    (sha: string, toggle: boolean) => {
+      setHealthOpen(false);
+      if (toggle) {
+        toggleCompare(sha);
+        return;
       }
-    };
-    window.addEventListener('message', handler);
-    vscode.current?.postMessage({ type: 'ready' });
-    return () => window.removeEventListener('message', handler);
-  }, [showToast]);
+      select(sha);
+      revealCommit(sha);
+    },
+    [select, toggleCompare, revealCommit],
+  );
+  const openDetails = useCallback(
+    (sha: string) => {
+      if (selectedRef.current !== sha || comparing) selectCommit(sha, false);
+      setHealthOpen(false);
+      setFocusToken((token) => token + 1);
+    },
+    [selectCommit, comparing],
+  );
+  const openWorking = useCallback(() => {
+    setHealthOpen(false);
+    selectWorking();
+  }, [selectWorking]);
+  const openCompare = (a: string, b: string) => {
+    setHealthOpen(false);
+    compare(a, b);
+  };
+
+  /** Follows a link to a commit that may be filtered out or not loaded. */
+  const goTo = (prefix: string, keepPanel = false) => {
+    const target = bySha.get(prefix) ?? knownCommits.find((commit) => commit.sha.startsWith(prefix));
+    if (!target) {
+      showToast(`${shortSha(prefix)} is not among the loaded commits`, 'info', {
+        label: 'Search for it',
+        run: () => setSearch(prefix),
+      });
+      return;
+    }
+    select(target.sha);
+    if (!keepPanel) setHealthOpen(false);
+    if (rows.some((commit) => commit.sha === target.sha)) {
+      revealCommit(target.sha);
+    } else {
+      showToast(`${shortSha(target.sha)} is hidden by the filters`, 'info', {
+        label: 'Show all commits',
+        run: () => {
+          patchPrefs({ ...NO_FILTERS, onlyMatches: false });
+          revealCommit(target.sha);
+        },
+      });
+    }
+  };
+
+  const showHead = () => {
+    if (headSha && rows.some((commit) => commit.sha === headSha)) revealCommit(headSha, false);
+    else if (headSha) goTo(headSha);
+  };
+
+  // ---------- hover ----------
+
+  const [hoveredSha, setHoveredSha] = useState<string | null>(null);
+
+  // ---------- menus ----------
+
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const copy = (text: string, what: string) => {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`${what} copied`),
+      () => showToast(`Could not copy: the clipboard is not available`, 'error'),
+    );
+  };
+  const menuContext: MenuContext = {
+    currentBranch,
+    headSha,
+    working,
+    forecasts,
+    markedSha: comparing ? null : (compareA ?? compareB),
+    inHead: (sha) => headHistory.has(sha),
+    post: host.post,
+    act,
+    copy,
+    openDetails,
+    openWorking,
+    compare: openCompare,
+    mark: toggleCompare,
+  };
+  const latestMenuContext = useRef(menuContext);
+  latestMenuContext.current = menuContext;
+
+  const onMenu = useCallback((target: MenuTarget, x: number, y: number) => {
+    const context = latestMenuContext.current;
+    if (target.type === 'commit') {
+      const { sha, subject } = target.commit;
+      setMenu({ x, y, code: shortSha(sha), title: subject, entries: commitMenu(target.commit, context) });
+    } else if (target.type === 'ref') {
+      setMenu({ x, y, title: target.ref.name, entries: refMenu(target.ref, context) });
+    } else if (target.type === 'stash') {
+      const stash = context.working?.stashes.find((item) => item.sha === target.sha);
+      if (stash) setMenu({ x, y, title: stash.message, entries: stashMenu(stash, context) });
+    } else {
+      setMenu({ x, y, title: 'Uncommitted changes', entries: workingMenu(context) });
+    }
+  }, []);
+
+  const [helpOpen, setHelpOpen] = useState(false);
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
+
+  // ---------- keyboard ----------
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const stepMatch = (direction: 1 | -1) => {
+    const sha = step(direction);
+    if (!sha) return;
+    revealCommit(sha);
+    // An open panel follows the search; a closed one stays closed.
+    if (detailsOpen && !comparing) select(sha);
+  };
+  const setLayoutMode = (layoutMode: typeof prefs.layoutMode) => patchPrefs({ layoutMode });
+
+  useShortcuts({
+    focusSearch: () => {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    },
+    stepMatch,
+    escape: () => {
+      if (menu) closeMenu();
+      else if (helpOpen) closeHelp();
+      else if (dockOpen) closeDock();
+      else if (compareA || compareB) selection.clearCompare();
+      else if (search) setSearch('');
+    },
+    toggleHelp: () => setHelpOpen((open) => !open),
+    toggleAuthorLayout: () => setLayoutMode(prefs.layoutMode === 'author' ? 'branch' : 'author'),
+    toggleMinimap: () => patchPrefs({ showMinimap: !prefs.showMinimap }),
+  });
+
+  // ---------- toolbar data ----------
 
   const authors = useMemo<AuthorOption[]>(() => {
     const map = new Map<string, AuthorOption>();
     for (const commit of commits) {
       const existing = map.get(commit.authorKey);
-      if (existing) {
-        existing.count += 1;
-      } else {
+      if (existing) existing.count += 1;
+      else {
         map.set(commit.authorKey, {
           key: commit.authorKey,
           name: commit.authorName,
-          color: isDarkTheme ? commit.authorColor : commit.authorColorLight,
+          color: theme.isDark ? commit.authorColor : commit.authorColorLight,
           count: 1,
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [commits, isDarkTheme]);
+  }, [commits, theme.isDark]);
 
-  const branches = useMemo(() => {
-    const set = new Set<string>();
+  const refs = useMemo<RefOption[]>(() => {
+    const map = new Map<string, RefOption>();
     for (const commit of commits) {
-      for (const ref of commit.refs) set.add(ref);
+      for (const name of commit.refs) map.set(name, { name, kind: commit.refKinds?.[name] ?? 'local' });
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [commits]);
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        REF_ORDER[a.kind] - REF_ORDER[b.kind] ||
+        Number(b.name === currentBranch) - Number(a.name === currentBranch) ||
+        a.name.localeCompare(b.name),
+    );
+  }, [commits, currentBranch]);
 
-  const fromTime = useMemo(() => (dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : -Infinity), [dateFrom]);
-  const toTime = useMemo(() => (dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : Infinity), [dateTo]);
+  const [highlightedAuthor, setHighlightedAuthor] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const toggleFullscreen = () => {
+    setFullscreen(!fullscreen);
+    host.post({ type: 'toggleFullscreen' });
+  };
 
-  const reachableForBranches = useMemo(() => {
-    if (branchFilter.size === 0) return null;
-    const bySha = new Map(commits.map((c) => [c.sha, c]));
-    const reachable = new Set<string>();
-    const stack: string[] = [];
-    for (const commit of commits) {
-      const matchesTip = Array.from(branchFilter).some(
-        (branch) =>
-          commit.refs.includes(branch) || commit.refs.some((ref) => ref === branch || ref.startsWith(`${branch}/`)),
-      );
-      if (matchesTip) stack.push(commit.sha);
-    }
-    while (stack.length > 0) {
-      const sha = stack.pop()!;
-      if (reachable.has(sha)) continue;
-      reachable.add(sha);
-      const commit = bySha.get(sha);
-      if (commit) {
-        for (const parent of commit.parents) {
-          if (bySha.has(parent) && !reachable.has(parent)) stack.push(parent);
-        }
-      }
-    }
-    return reachable;
-  }, [commits, branchFilter]);
+  // Every hook above listens before the host is told to start.
+  useLayoutEffect(() => host.post({ type: 'ready' }), [host]);
 
-  const filteredCommits = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return commits.filter((commit) => {
-      if (authorFilter.size > 0 && !authorFilter.has(commit.authorKey)) return false;
-      if (reachableForBranches && !reachableForBranches.has(commit.sha)) return false;
-      if (commit.date < fromTime || commit.date > toTime) return false;
-      if (query) {
-        const haystack = [
-          commit.sha,
-          commit.subject,
-          commit.message,
-          commit.authorName,
-          commit.authorEmail,
-          commit.refs.join(' '),
-        ]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
-      return true;
-    });
-  }, [commits, search, authorFilter, reachableForBranches, fromTime, toTime]);
+  // ---------- panes ----------
 
-  const layout = useMemo(() => {
-    const layoutCommits: LayoutCommit[] = filteredCommits.map((commit) => ({
-      sha: commit.sha,
-      parents: commit.parents,
-      authorKey: commit.authorKey,
-      authorName: commit.authorName,
-      authorColor: commit.authorColor,
-      authorColorLight: commit.authorColorLight,
-      date: commit.date,
-      subject: commit.subject,
-      refs: commit.refs,
-      refKinds: commit.refKinds,
-      isMerge: commit.isMerge,
-    }));
-    return buildGraphLayout(layoutCommits, {
-      layoutMode,
-      showRemoteRefs: config?.showRemoteRefs ?? true,
-      dedupeTrackingRefs: config?.dedupeTrackingRefs ?? true,
-      minSlotPx: 40,
-    });
-  }, [filteredCommits, config, layoutMode]);
+  const paneProps: Omit<PaneProps, 'commits' | 'onHover'> = {
+    headSha,
+    currentBranch,
+    selectedSha,
+    compareA,
+    compareB,
+    hoveredSha,
+    matches,
+    activeMatch,
+    reveal,
+    forecasts,
+    dark: theme.isDark,
+    palette: theme.palette,
+    showTags: prefs.showTags,
+    onSelect: selectCommit,
+    onOpenDetails: openDetails,
+    onMenu,
+    hasMore: data?.hasMore ?? false,
+    loadingMore: repo.loadingMore,
+    onLoadMore: repo.loadMore,
+  };
 
-  const dateTicks = useMemo(() => {
-    const nodes = Array.from(layout.nodes.values()).sort((a, b) => a.x - b.x);
-    if (nodes.length === 0) return [];
-    const minSpacingPx = 130;
-    const ticks: Array<{ sha: string; x: number; label: string }> = [];
-    let lastScreenX = -Infinity;
-    for (const node of nodes) {
-      const screenX = node.x * viewport.k + viewport.x;
-      if (screenX < 68 || screenX > canvasSize.width - 70) continue;
-      if (screenX - lastScreenX < minSpacingPx) continue;
-      ticks.push({ sha: node.sha, x: screenX, label: formatDate(node.date) });
-      lastScreenX = screenX;
-    }
-    return ticks;
-  }, [layout, viewport, canvasSize.width]);
-
-  useEffect(() => {
-    if (initialFocusDone.current || commits.length === 0) return;
-    initialFocusDone.current = true;
-    setFocusToken((token) => token + 1);
-  }, [commits]);
-
-  const selectedCommit = useMemo(
-    () => commits.find((commit) => commit.sha === selectedSha) ?? null,
-    [commits, selectedSha],
+  const laneColors = useMemo(
+    () =>
+      layout &&
+      new Map(
+        Array.from(layout.nodes.values(), (node) => [node.sha, theme.isDark ? node.railColor : node.railColorLight]),
+      ),
+    [layout, theme.isDark],
   );
-  const comparing = Boolean(compareA && compareB);
-  const drawerCommit = comparing ? null : selectedCommit;
-  const drawerCompare = comparing ? { a: compareA as string, b: compareB as string } : null;
-  const drawerFiles = comparing ? compareFiles : files;
-  const drawerError = comparing ? compareError : filesError;
-  const drawerLoading = !drawerError && (comparing ? !compareFiles : !selectedCommit || !files);
 
-  useEffect(() => {
-    if (selectedSha && !commits.some((commit) => commit.sha === selectedSha)) {
-      setSelectedSha(null);
-      setFiles(null);
-      setFilesError(null);
+  const networkPane = layout && (
+    <div
+      className="pane network-pane"
+      style={prefs.view === 'split' ? { flex: `0 0 ${prefs.splitRatio * 100}%` } : undefined}
+    >
+      {loadedCommits.length === 0 ? (
+        <NoCommits filtered={filtered} onClearFilters={clearFilters} />
+      ) : (
+        <NetworkCanvas
+          {...paneProps}
+          commits={loadedCommits}
+          onHover={setHoveredSha}
+          layout={layout}
+          viewport={viewport}
+          onViewportChange={setViewport}
+          onSizeChange={setCanvasSize}
+          highlightedAuthor={highlightedAuthor}
+          fitToken={fitToken}
+          latestToken={latestToken}
+        />
+      )}
+      {prefs.showMinimap && loadedCommits.length > 0 && (
+        <Minimap
+          layout={layout}
+          viewport={viewport}
+          viewSize={canvasSize}
+          dark={theme.isDark}
+          palette={theme.palette}
+          onViewportChange={setViewport}
+        />
+      )}
+    </div>
+  );
+
+  const listPane = prefs.view !== 'network' && (
+    <div className="pane list-pane">
+      {rows.length > 0 ? (
+        <CommitList
+          {...paneProps}
+          commits={rows}
+          onHover={setHoveredSha}
+          working={working}
+          workingSelected={selection.workingSelected}
+          onSelectWorking={openWorking}
+          colors={laneColors ?? undefined}
+        />
+      ) : (
+        <Message
+          title={history.pending ? 'Searching older commits…' : 'No matches'}
+          detail={history.pending ? undefined : `No commit matches “${query}”.`}
+        >
+          <button type="button" className="btn outline" onClick={() => setSearch('')}>
+            Clear search
+          </button>
+        </Message>
+      )}
+    </div>
+  );
+
+  const errorButtons = (
+    <>
+      <button type="button" className="btn outline" onClick={repo.retry}>
+        Retry
+      </button>
+      <button type="button" className="btn outline" onClick={() => host.post({ type: 'showLog' })}>
+        Show log
+      </button>
+    </>
+  );
+
+  let content;
+  if (repo.loading) {
+    content = <SkeletonRows label="Loading repository" />;
+  } else if (!data) {
+    content = (
+      <Message title="Could not load the repository" detail={repo.loadError ?? undefined}>
+        {errorButtons}
+      </Message>
+    );
+  } else if (commits.length === 0) {
+    content = (
+      <Message title="No commits yet" detail="The graph appears after the first commit.">
+        <button type="button" className="btn outline" onClick={() => host.post({ type: 'openScm' })}>
+          Open Source Control
+        </button>
+      </Message>
+    );
+  } else if (listCommits.length === 0) {
+    content = <NoCommits filtered={filtered} onClearFilters={clearFilters} />;
+  } else {
+    content = (
+      <>
+        {networkPane}
+        {prefs.view === 'split' && <Splitter {...sizes.split} />}
+        {listPane}
+      </>
+    );
+  }
+
+  const subjectOf = (sha: string) => bySha.get(sha)?.subject;
+  const detailsContent = (): DetailsContent | null => {
+    if (comparing) {
+      return {
+        kind: 'compare',
+        a: compareA!,
+        b: compareB!,
+        subjectOf,
+        onSwap: () => compare(compareB!, compareA!),
+      };
     }
-    if (
-      (compareA && !commits.some((commit) => commit.sha === compareA)) ||
-      (compareB && !commits.some((commit) => commit.sha === compareB))
-    ) {
-      setCompareA(null);
-      setCompareB(null);
-      setCompareFiles(null);
-      setCompareError(null);
+    if (selection.workingSelected && working) {
+      return {
+        kind: 'working',
+        working,
+        onOpenChange: (file) => host.post({ type: 'openChange', path: file.path, state: file.state }),
+        onStash: () => act({ kind: 'stashPush' }),
+        onOpenScm: () => host.post({ type: 'openScm' }),
+        onStashMenu: (stash, x, y) =>
+          setMenu({ x, y, title: stash.message, entries: stashMenu(stash, latestMenuContext.current) }),
+        onOpenWorktree: (path) => act({ kind: 'openWorktree', path }),
+        onRemoveWorktree: (path) => act({ kind: 'removeWorktree', path }),
+      };
     }
-  }, [commits, selectedSha, compareA, compareB]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      const isEditing =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-
-      if (event.key === 'Escape') {
-        if (contextMenu) return;
-        if (showFilters) {
-          setShowFilters(false);
-        } else if (showFindings) {
-          setShowFindings(false);
-        } else if (selectedSha || compareA || compareB) {
-          setSelectedSha(null);
-          setCompareA(null);
-          setCompareB(null);
-          setFiles(null);
-          setCompareFiles(null);
-          setFilesError(null);
-          setCompareError(null);
-        }
-        return;
-      }
-
-      if (isEditing) return;
-
-      if (event.key === '/') {
-        event.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (event.key === '0') {
-        setFocusToken((token) => token + 1);
-      } else if (event.key === 'l' || event.key === 'L') {
-        setLayoutMode((mode) => (mode === 'branch' ? 'author' : 'branch'));
-      } else if (event.key === 'm' || event.key === 'M') {
-        setShowMinimap((value) => !value);
-      }
+    if (!selectedCommit) return null;
+    const web = Boolean(working?.webUrl);
+    const { sha } = selectedCommit;
+    return {
+      kind: 'commit',
+      commit: selectedCommit,
+      children: childrenOf.get(sha) ?? [],
+      subjectOf,
+      isHead: sha === headSha,
+      onGoTo: goTo,
+      onCopySha: (value) => copy(value, 'SHA'),
+      onOpenIssue: web ? (value) => host.post({ type: 'openWeb', page: 'issue', value }) : null,
+      onOpenWeb: web ? () => host.post({ type: 'openWeb', page: 'commit', value: sha }) : null,
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [contextMenu, showFilters, showFindings, selectedSha, compareA, compareB]);
-
-  const post = useCallback((message: WebviewToHost) => {
-    vscode.current?.postMessage(message);
-  }, []);
-
-  const toggleFullscreen = useCallback(() => {
-    setFullscreen((value) => !value);
-    setFitToken((token) => token + 1);
-    post({ type: 'toggleFullscreen' });
-  }, [post]);
-
-  const selectCommit = useCallback(
-    (sha: string, metaKey: boolean) => {
-      setShowFindings(false);
-      if (metaKey) {
-        if (compareA === sha) {
-          setCompareA(null);
-          compareRef.current = { a: null, b: compareB };
-        } else if (compareB === sha) {
-          setCompareB(null);
-          compareRef.current = { a: compareA, b: null };
-        } else if (!compareA) {
-          setCompareA(sha);
-          compareRef.current = { a: sha, b: compareB };
-        } else {
-          setCompareB(sha);
-          compareRef.current = { a: compareA, b: sha };
-        }
-        return;
-      }
-      selectedShaRef.current = sha;
-      setSelectedSha(sha);
-      setCompareA(null);
-      setCompareB(null);
-      setFiles(null);
-      setCompareFiles(null);
-      setFilesError(null);
-      setCompareError(null);
-      post({ type: 'loadCommitFiles', sha });
-    },
-    [compareA, compareB, post],
-  );
-
-  useEffect(() => {
-    if (compareA && compareB) {
-      post({ type: 'loadCompareFiles', a: compareA, b: compareB });
-    }
-  }, [compareA, compareB, post]);
-
-  const updateViewport = useCallback((next: Viewport) => {
-    setViewport(next);
-  }, []);
-
-  const handleHover = useCallback((sha: string | null, x: number, y: number) => {
-    setHovered({
-      commit: sha ? (commitsRef.current.find((commit) => commit.sha === sha) ?? null) : null,
-      x,
-      y,
+  };
+  const openFile = (path: string) => host.post({ type: 'openFile', path });
+  const copyPath = (path: string) => copy(path, 'Path');
+  const openDiff = (a: string, b: string, file: FileChange) =>
+    host.post({
+      type: 'openDiff',
+      a,
+      b,
+      path: file.path,
+      oldPath: file.oldPath,
+      title: `${file.path.slice(-440)} (${shortSha(a)} → ${shortSha(b)})`,
     });
-  }, []);
-
-  const openContextMenu = useCallback((sha: string, x: number, y: number) => {
-    const commit = commitsRef.current.find((item) => item.sha === sha);
-    if (!commit) return;
-    const targetRef = commit.refs.find((ref) => commit.refKinds?.[ref] === 'local') ?? commit.refs[0] ?? commit.sha;
-    setContextMenu({ x, y, commit, targetRef });
-  }, []);
-
-  const runContextAction = useCallback(
-    (action: ContextAction) => {
-      if (!contextMenu) return;
-      const { commit, targetRef } = contextMenu;
-      setContextMenu(null);
-      switch (action) {
-        case 'copySha':
-          navigator.clipboard
-            .writeText(commit.sha)
-            .then(() => showToast('SHA copied'))
-            .catch(() => showToast('Could not copy SHA', 'error'));
-          break;
-        case 'copyMessage':
-          navigator.clipboard
-            .writeText(commit.message)
-            .then(() => showToast('Commit message copied'))
-            .catch(() => showToast('Could not copy message', 'error'));
-          break;
-        case 'compareHead':
-          if (!headSha) break;
-          setShowFindings(false);
-          setSelectedSha(null);
-          setFiles(null);
-          setFilesError(null);
-          setCompareError(null);
-          compareRef.current = { a: commit.sha, b: headSha };
-          setCompareA(commit.sha);
-          setCompareB(headSha);
-          setCompareFiles(null);
-          post({ type: 'loadCompareFiles', a: commit.sha, b: headSha });
-          break;
-        case 'checkout':
-          post({ type: 'checkout', ref: targetRef });
-          break;
-        case 'createBranch':
-          // Prompt on the extension host via showInputBox (window.prompt is unsupported in VS Code webviews).
-          post({ type: 'createBranch', startSha: commit.sha });
-          break;
-        case 'merge':
-          post({ type: 'merge', branch: targetRef });
-          break;
-        case 'cherryPick':
-          post({ type: 'cherryPick', sha: commit.sha });
-          break;
-      }
-    },
-    [contextMenu, headSha, post, showToast],
-  );
-
-  const handleThemeChange = useCallback(
-    (nextTheme: ThemePreference) => {
-      setThemePreference(nextTheme);
-      post({ type: 'setTheme', theme: nextTheme });
-    },
-    [post],
-  );
-
-  const handleExportSvg = useCallback(async () => {
-    try {
-      const svg = buildSvg(layout, {
-        dark: isDarkTheme,
-        palette: resolvedTheme.palette,
-        showTags,
-        labelMode,
-      });
-      const filename = `git-network-${new Date().toISOString().slice(0, 10)}.svg`;
-      const data = await blobToBase64(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
-      post({ type: 'exportSvg', filename, svg: data });
-    } catch (error) {
-      showToast(`SVG export failed: ${(error as Error).message}`, 'error');
-    }
-  }, [layout, post, showToast, isDarkTheme, resolvedTheme.palette, showTags, labelMode]);
-
-  const handleExportPng = useCallback(async () => {
-    try {
-      const blob = await exportPng(layout, 2, isDarkTheme, {
-        palette: resolvedTheme.palette,
-        showTags,
-        labelMode,
-      });
-      const filename = `git-network-${new Date().toISOString().slice(0, 10)}.png`;
-      const data = await blobToBase64(blob);
-      post({ type: 'exportPng', filename, png: data });
-    } catch (error) {
-      showToast(`PNG export failed: ${(error as Error).message}`, 'error');
-    }
-  }, [layout, post, showToast, isDarkTheme, resolvedTheme.palette, showTags, labelMode]);
-
-  const toggleAuthor = useCallback((key: string) => {
-    setAuthorFilter((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const toggleBranch = useCallback((branch: string) => {
-    setBranchFilter((current) => {
-      const next = new Set(current);
-      if (next.has(branch)) next.delete(branch);
-      else next.add(branch);
-      return next;
-    });
-  }, []);
-
-  const resetFilters = useCallback(() => {
-    setSearch('');
-    setAuthorFilter(new Set());
-    setBranchFilter(new Set());
-    setDateFrom('');
-    setDateTo('');
-  }, []);
-
-  const handleLoadMore = useCallback(() => {
-    setLoadingMore(true);
-    post({ type: 'loadMore' });
-  }, [post]);
-
-  const openDiff = useCallback(
-    (a: string, b: string, path: string, title: string, oldPath?: string) => {
-      post({ type: 'openDiff', a, b, path, oldPath, title });
-    },
-    [post],
-  );
-
-  const currentCommit = contextMenu?.commit ?? null;
-  const activeFindings = useMemo(() => findings.filter((f) => !suppressedIds.has(f.id)), [findings, suppressedIds]);
-  const warnFindingsCount = useMemo(
-    () => activeFindings.filter((f) => f.sev === 'warn' || f.sev === 'error').length,
-    [activeFindings],
-  );
-
-  const handleFocusFindingSha = useCallback(
-    (prefix: string) => {
-      const target = commitsRef.current.find((c) => c.sha.startsWith(prefix));
-      if (!target) {
-        showToast(`Commit ${prefix.slice(0, 8)} is outside the loaded window`, 'info');
-        return;
-      }
-      setShowFindings(false);
-      setFocusTarget((prev) => ({ sha: target.sha, seq: (prev?.seq ?? 0) + 1 }));
-      selectCommit(target.sha, false);
-    },
-    [selectCommit, showToast],
-  );
-
-  const handleSuppressFinding = useCallback(
-    (id: string) => {
-      setSuppressedIds((prev) => new Set([...prev, id]));
-      post({ type: 'suppressFinding', id });
-    },
-    [post],
-  );
-
-  const handleUnsuppressFinding = useCallback(
-    (id: string) => {
-      setSuppressedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      post({ type: 'unsuppressFinding', id });
-    },
-    [post],
-  );
+  const details = detailsOpen ? detailsContent() : null;
 
   return (
     <div className="app">
       <Toolbar
-        search={search}
-        searchInputRef={searchInputRef}
-        onSearchChange={setSearch}
+        repos={repo.repos}
+        currentRepo={repo.currentRepo}
+        onSelectRepo={repo.selectRepo}
+        branch={currentBranch}
+        headSha={headSha}
+        working={working}
+        onShowHead={showHead}
+        onAction={act}
+        onFetch={() => host.post({ type: 'fetch' })}
+        refs={refs}
+        branchFilter={prefs.branches}
+        onBranchFilter={(branches) => patchPrefs({ branches })}
         authors={authors}
-        authorFilter={authorFilter}
-        onToggleAuthor={toggleAuthor}
-        branches={branches}
-        branchFilter={branchFilter}
-        onToggleBranch={toggleBranch}
-        dateFrom={dateFrom}
-        dateTo={dateTo}
-        onDateFrom={setDateFrom}
-        onDateTo={setDateTo}
-        onResetFilters={resetFilters}
-        onFetch={() => post({ type: 'fetch' })}
-        onExportSvg={handleExportSvg}
-        onExportPng={() => void handleExportPng()}
-        onFocusLatest={() => setFocusToken((token) => token + 1)}
-        loadedCommits={loadedCommits}
-        totalCommits={totalCommits}
-        live={true}
-        lastUpdate={lastUpdate}
-        showFilters={showFilters}
-        onToggleFilters={() => setShowFilters((value) => !value)}
-        onCloseFilters={() => setShowFilters(false)}
-        layoutMode={layoutMode}
-        onLayoutModeChange={setLayoutMode}
-        labelMode={labelMode}
-        onLabelModeChange={setLabelMode}
-        showTags={showTags}
-        onToggleTags={() => setShowTags((value) => !value)}
-        showAuthors={showAuthors}
-        onToggleAuthors={() => setShowAuthors((value) => !value)}
-        showMinimap={showMinimap}
-        onToggleMinimap={() => setShowMinimap((value) => !value)}
-        findingsCount={activeFindings.length}
-        findingsWarnCount={warnFindingsCount}
-        showFindings={showFindings}
-        onToggleFindings={() => {
-          setShowFindings((value) => {
-            const next = !value;
-            if (next) {
-              setSelectedSha(null);
-              setCompareA(null);
-              setCompareB(null);
-            }
-            return next;
-          });
+        authorFilter={prefs.authors}
+        onAuthorFilter={(keys) => patchPrefs({ authors: keys })}
+        onHighlightAuthor={setHighlightedAuthor}
+        dateFrom={prefs.dateFrom}
+        dateTo={prefs.dateTo}
+        onDates={patchPrefs}
+        search={{
+          inputRef: searchRef,
+          value: search,
+          onChange: setSearch,
+          matchCount,
+          activeIndex,
+          pending: history.pending,
+          onStep: stepMatch,
+          onlyMatches: prefs.onlyMatches,
+          onlyMatchesDisabled: prefs.view === 'network' ? 'Only matches applies to the list' : undefined,
+          onOnlyMatchesChange: (onlyMatches) => patchPrefs({ onlyMatches }),
         }}
-        themePreference={themePreference}
-        onThemeChange={handleThemeChange}
+        view={prefs.view}
+        onViewChange={(view) => patchPrefs({ view })}
+        problemCount={findings.problemCount}
+        healthOpen={healthOpen}
+        onToggleHealth={() => setHealthOpen(!healthOpen)}
+        layoutMode={prefs.layoutMode}
+        onLayoutModeChange={setLayoutMode}
+        theme={themePreference}
+        onThemeChange={(next) => {
+          setThemePreference(next);
+          host.post({ type: 'setTheme', theme: next });
+        }}
+        showTags={prefs.showTags}
+        onShowTagsChange={(showTags) => patchPrefs({ showTags })}
+        showMinimap={prefs.showMinimap}
+        onShowMinimapChange={(showMinimap) => patchPrefs({ showMinimap })}
+        onShowWorking={openWorking}
+        onFitNetwork={networkVisible ? () => setFitToken((token) => token + 1) : null}
+        onExportSvg={() => void exportNetwork('svg')}
+        onExportPng={() => void exportNetwork('png')}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
+        onShowShortcuts={() => setHelpOpen(true)}
       />
 
-      <div className="main">
-        {showAuthors && (
-          <aside className="owners" aria-label="Authors">
-            <div className="owners-header">
-              <span>Authors</span>
-              <span className="owners-header-count">{authors.length}</span>
-            </div>
-            <div className="owners-list">
-              {authors.map((author) => {
-                return (
-                  <button
-                    key={author.key}
-                    type="button"
-                    className={`owner-item ${authorFilter.has(author.key) ? 'active' : ''}`}
-                    onClick={() => toggleAuthor(author.key)}
-                    onMouseEnter={() => setHighlightedAuthor(author.key)}
-                    onMouseLeave={() => setHighlightedAuthor(null)}
-                    title={`Filter by ${author.name}`}
-                  >
-                    <span className="owner-avatar" style={{ borderColor: author.color, color: author.color }}>
-                      {initials(author.name)}
-                    </span>
-                    <span className="owner-name">{author.name}</span>
-                    <span className="owner-count">{author.count}</span>
-                  </button>
-                );
-              })}
-              {authors.length === 0 && <div className="owners-empty muted">No authors</div>}
-            </div>
-          </aside>
-        )}
-
-        <div className="canvas-column">
-          {dateTicks.length > 0 && (
-            <div className="date-axis" aria-label="Commit timeline">
-              {dateTicks.map((tick) => (
-                <span
-                  key={tick.sha}
-                  style={{ position: 'absolute', left: `${Math.round(tick.x)}px`, transform: 'translateX(-50%)' }}
-                >
-                  {tick.label}
-                </span>
-              ))}
-            </div>
-          )}
-          <NetworkCanvas
-            layout={layout}
-            viewport={viewport}
-            onViewportChange={updateViewport}
-            selectedSha={selectedSha}
-            compareA={compareA}
-            compareB={compareB}
-            highlightedAuthor={highlightedAuthor}
-            labelMode={labelMode}
-            showTags={showTags}
-            dark={isDarkTheme}
-            palette={resolvedTheme.palette}
-            onHover={handleHover}
-            onSelect={selectCommit}
-            onContextMenu={openContextMenu}
-            hasMore={hasMore}
-            loadingMore={loadingMore}
-            onLoadMore={handleLoadMore}
-            onResetFilters={resetFilters}
-            hasActiveFilters={Boolean(search.trim() || authorFilter.size || branchFilter.size || dateFrom || dateTo)}
-            onSizeChange={setCanvasSize}
-            focusToken={focusToken}
-            focusTarget={focusTarget}
-            fitToken={fitToken}
-            fullscreen={fullscreen}
-            loadMoreStep={config?.loadMoreStep ?? 250}
-          />
-          {showMinimap && (
-            <Minimap
-              layout={layout}
-              viewport={viewport}
-              viewSize={canvasSize}
-              dark={isDarkTheme}
-              palette={resolvedTheme.palette}
-              loadedCommits={loadedCommits}
-              totalCommits={totalCommits}
-              onViewportChange={updateViewport}
-            />
-          )}
+      {data && repo.loadError && (
+        <div className="banner error" role="alert">
+          <span className="banner-text">Could not refresh: {repo.loadError}</span>
+          <span className="banner-actions">{errorButtons}</span>
         </div>
+      )}
+      <OperationBanner working={working} headSha={headSha} onAction={act} onShowFiles={openWorking} />
+
+      <div className={`main dock-${sizes.dock}`}>
+        <div ref={panesRef} className="panes">
+          {content}
+        </div>
+        {dockOpen && <Splitter {...sizes.details} />}
+        {dockOpen && (
+          <div className="dock-slot" style={sizes.dockStyle}>
+            {healthOpen ? (
+              <DockPanel title="Repository health" focusToken={focusToken} onClose={closeDock}>
+                <FindingsPanel
+                  findings={findings.findings}
+                  suppressed={findings.suppressed}
+                  deepScanned={findings.deepScanned}
+                  deepScanning={findings.deepScanning}
+                  deepSkipped={findings.deepSkipped}
+                  onRunDeepScan={findings.runDeepScan}
+                  onFocusSha={(sha) => goTo(sha, true)}
+                  onCleanup={() => act({ kind: 'cleanupBranches' })}
+                  cleanupDisabled={busyReason(working)}
+                  onSuppress={findings.suppress}
+                  onUnsuppress={findings.unsuppress}
+                />
+              </DockPanel>
+            ) : details ? (
+              <DetailsPanel
+                content={details}
+                files={selection.files.files}
+                filesError={selection.files.error}
+                fileTree={prefs.fileTree}
+                onFileTreeChange={(fileTree) => patchPrefs({ fileTree })}
+                focusToken={focusToken}
+                onClose={closeDock}
+                onOpenDiff={openDiff}
+                onOpenFile={openFile}
+                onCopyPath={copyPath}
+                onFileMenu={(file, diff, x, y) =>
+                  setMenu({ x, y, title: file.path, entries: fileMenu(file, { openDiff: diff, openFile, copyPath }) })
+                }
+              />
+            ) : null}
+          </div>
+        )}
       </div>
 
-      {drawerCommit || drawerCompare ? (
-        <CommitDrawer
-          commit={drawerCommit}
-          compare={drawerCompare}
-          files={drawerFiles}
-          loading={drawerLoading}
-          error={drawerError}
-          onClose={() => {
-            setSelectedSha(null);
-            setCompareA(null);
-            setCompareB(null);
-            setFiles(null);
-            setCompareFiles(null);
-            setFilesError(null);
-            setCompareError(null);
-          }}
-          onSelectSha={(sha) => {
-            setFocusTarget((prev) => ({ sha, seq: (prev?.seq ?? 0) + 1 }));
-            selectCommit(sha, false);
-          }}
-          onOpenDiff={openDiff}
+      {data && !repo.loading && commits.length > 0 && (
+        <StatusLine
+          shown={listCommits.length}
+          loaded={data.loadedCommits}
+          total={data.totalCommits}
+          filtered={filtered}
+          onClearFilters={clearFilters}
+          markedSha={comparing ? null : (compareA ?? compareB)}
+          onClearMark={selection.clearCompare}
+          search={
+            history.active && (history.pending || history.results)
+              ? {
+                  pending: history.pending,
+                  failed: history.results?.failed ?? false,
+                  truncated: history.results?.truncated ?? false,
+                  olderMatches,
+                }
+              : null
+          }
+          onShowInList={prefs.view === 'network' ? () => patchPrefs({ view: 'split' }) : null}
         />
-      ) : null}
+      )}
 
-      {showFindings && !drawerCommit && !drawerCompare ? (
-        <FindingsPanel
-          findings={findings}
-          suppressed={suppressedIds}
-          onClose={() => setShowFindings(false)}
-          onFocusSha={handleFocusFindingSha}
-          onSuppress={handleSuppressFinding}
-          onUnsuppress={handleUnsuppressFinding}
-        />
-      ) : null}
-
-      <Tooltip commit={hovered.commit} x={hovered.x} y={hovered.y} dark={isDarkTheme} />
-
-      {contextMenu && currentCommit ? (
+      {menu && (
         <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          commit={currentCommit}
-          targetRef={contextMenu.targetRef}
-          currentBranch={currentBranch}
-          headSha={headSha}
-          onClose={() => setContextMenu(null)}
-          onAction={runContextAction}
+          key={`${menu.x}:${menu.y}:${menu.title}`}
+          x={menu.x}
+          y={menu.y}
+          title={menu.title}
+          code={menu.code}
+          entries={menu.entries}
+          onClose={closeMenu}
         />
-      ) : null}
-
-      {toast ? (
-        <div className={`toast ${toast.level}`} key={toast.id} role="status">
-          {toast.message}
-        </div>
-      ) : null}
-
-      {!config ? <div className="boot">Loading repository…</div> : null}
+      )}
+      {helpOpen && <ShortcutHelp onClose={closeHelp} />}
+      {toast && <Toast key={toast.id} toast={toast} onClose={closeToast} />}
     </div>
+  );
+}
+
+function NoCommits({ filtered, onClearFilters }: { filtered: boolean; onClearFilters: () => void }) {
+  if (!filtered) return <Message title="No commits to show" />;
+  return (
+    <Message title="No commits match the filters" detail="Older commits that are not loaded may still match.">
+      <button type="button" className="btn outline" onClick={onClearFilters}>
+        Clear filters
+      </button>
+    </Message>
   );
 }

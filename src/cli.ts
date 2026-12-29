@@ -4,13 +4,15 @@ import {
   buildHealthReport,
   meetsSeverity,
   paginateFindings,
+  sanitizeUntrusted,
   sortFindings,
   VALID_RULE_IDS,
   type Severity,
 } from './findings';
 import { runDeepScan } from './deepScan';
+import { openRepository } from './repoAccess';
 import { collectRepoSnapshot } from './snapshotCollector';
-import { getPackageVersion, startMcpStdioServer } from './mcpServer';
+import { getPackageVersion, safeErrorText, startMcpStdioServer } from './mcpServer';
 
 const VALID_SEVERITIES = new Set<Severity>(['info', 'warn', 'error']);
 const VALID_RULE_SET = new Set<string>(VALID_RULE_IDS);
@@ -76,7 +78,7 @@ export async function runCli(
       },
     });
   } catch (error) {
-    io.err((error as Error).message);
+    io.err(safeErrorText(error));
     io.err(HELP_TEXT);
     return 2;
   }
@@ -113,7 +115,7 @@ export async function runCli(
     return 0;
   }
   if (command !== 'health' && command !== 'findings' && command !== 'explain') {
-    io.err(`Unknown command: "${command}"`);
+    io.err(`Unknown command: "${sanitizeUntrusted(command)}"`);
     io.err(HELP_TEXT);
     return 2;
   }
@@ -138,12 +140,13 @@ export async function runCli(
       command === 'findings'
         ? parsePositiveIntFlag(values['scan-limit'], '--scan-limit', 2000, 10_000)
         : parsePositiveIntFlag(values.limit, '--limit', 2000, 10_000);
-    const snapshot = await collectRepoSnapshot(values.repo, { limit: scanLimit });
+    const { repoPath, git } = await openRepository(values.repo);
+    const snapshot = await collectRepoSnapshot(repoPath, { limit: scanLimit, git });
     const base = analyzeSnapshot(snapshot);
     let findings = base.findings;
     let skipped = base.skipped;
     if (values.deep) {
-      const deep = await runDeepScan(snapshot, { includeConflictForecast: true });
+      const deep = await runDeepScan(snapshot, { includeConflictForecast: true, git });
       findings = sortFindings([...findings, ...deep.findings]);
       skipped = [...skipped, ...deep.skipped];
     } else {
@@ -191,7 +194,7 @@ export async function runCli(
     const match = findings.find((f) => f.id === arg1);
     if (!match) {
       const hint = values.deep ? '' : ' (if this is a deep-scan finding, re-run with --deep)';
-      io.err(`Finding not found: ${arg1}${hint}`);
+      io.err(`Finding not found: ${sanitizeUntrusted(arg1)}${hint}`);
       return 2;
     }
     if (values.json) {
@@ -203,7 +206,7 @@ export async function runCli(
     }
     return 0;
   } catch (error) {
-    io.err((error as Error).message);
+    io.err(safeErrorText(error));
     return 2;
   }
 }
@@ -213,7 +216,7 @@ if (typeof require !== 'undefined' && require.main === module) {
   runCli(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {
-      process.stderr.write(`${String(err)}\n`);
+      process.stderr.write(`${safeErrorText(err)}\n`);
       process.exit(2);
     },
   );

@@ -1,0 +1,430 @@
+/* ---------- network canvas ---------- */
+
+.canvas-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+.canvas-axis {
+  flex: none;
+  position: relative;
+  height: 24px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 23px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.canvas-axis-track {
+  position: absolute;
+  inset: 0;
+}
+
+.canvas-axis-date,
+.canvas-axis-gap {
+  position: absolute;
+  top: 0;
+}
+
+.canvas-axis-date::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 5px;
+  border-left: 1px solid var(--muted);
+}
+
+.canvas-axis-date {
+  padding-left: 5px;
+}
+
+.canvas-axis-gap {
+  transform: translateX(-100%);
+  font-style: italic;
+}
+
+.canvas-axis-lead {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  background: var(--panel);
+}
+
+.canvas-axis-now {
+  padding: 0 10px 0 8px;
+  color: var(--fg);
+}
+
+.canvas-axis-lead button {
+  height: 23px;
+  padding: 0;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.canvas-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  /* clip, not hidden: focusing an off-screen commit must not scroll this box behind the pan. */
+  overflow: clip;
+  touch-action: none;
+  cursor: grab;
+}
+
+.canvas-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.canvas-world {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+
+.network-svg,
+.canvas-names {
+  position: absolute;
+  display: block;
+  user-select: none;
+  font-size: 11px;
+}
+
+.canvas-names {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.canvas-edges path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.canvas-edges .is-dim {
+  opacity: 0.22;
+}
+
+.canvas-edges .is-crossing {
+  stroke-width: 1.5;
+}
+
+.canvas-edges .is-faint {
+  stroke-width: 1;
+  opacity: 0.3;
+}
+
+.canvas-edges .is-stub {
+  stroke-dasharray: 2 4;
+}
+
+.canvas-edges .is-dots {
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.canvas-break {
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+
+.canvas-node {
+  cursor: pointer;
+}
+
+/* The ring drawn around the commit replaces the page's square outline. */
+.canvas-viewport .canvas-node:focus,
+.canvas-viewport .canvas-node:focus-visible {
+  outline: none;
+}
+
+.canvas-node text {
+  fill: var(--fg-strong);
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.canvas-node .is-face {
+  fill: var(--bg);
+}
+
+.canvas-node.is-head .is-face {
+  fill: var(--fg-strong);
+}
+
+.canvas-node.is-head text {
+  fill: var(--bg);
+}
+
+.canvas-node.is-dim .is-face {
+  stroke-opacity: 0.35;
+}
+
+.canvas-node.is-dim.is-head .is-face {
+  fill: var(--muted);
+}
+
+/* The face stays opaque, otherwise the rail would show through it. */
+.canvas-node.is-dim > text,
+.canvas-node.is-dim > circle:not(.is-face, .canvas-ring),
+.canvas-subject.is-dim {
+  opacity: 0.4;
+}
+
+.canvas-ring {
+  fill: none;
+  stroke-width: 2;
+}
+
+.canvas-ring.is-selected {
+  stroke: var(--graph-selected);
+}
+
+.canvas-ring.is-compare {
+  stroke: var(--graph-compare);
+  stroke-dasharray: 4 2;
+}
+
+.canvas-ring.is-match {
+  stroke: var(--fg-strong);
+}
+
+.canvas-ring.is-hover {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.canvas-ring.is-focus {
+  display: none;
+  stroke: var(--vscode-focusBorder, var(--accent));
+}
+
+.canvas-node:focus-visible .is-focus {
+  display: inline;
+}
+
+.canvas-subject {
+  fill: var(--muted);
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.canvas-chip {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.canvas-chip rect {
+  fill: var(--panel);
+  stroke: var(--border);
+}
+
+.canvas-chip text {
+  fill: var(--fg);
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.canvas-chip.is-remote text,
+.canvas-chip.is-inferred text {
+  fill: var(--muted);
+}
+
+.canvas-chip.is-inferred rect,
+.canvas-chip.is-lane rect {
+  fill: var(--bg);
+  stroke: none;
+}
+
+.canvas-chip.is-lane {
+  cursor: default;
+}
+
+.canvas-chip.is-tag rect {
+  fill: var(--graph-tag-bg);
+  stroke: var(--graph-tag-line);
+}
+
+.canvas-chip.is-tag text {
+  fill: var(--graph-tag-fg);
+}
+
+.canvas-chip.is-current rect {
+  fill: var(--fg-strong);
+  stroke: var(--fg-strong);
+}
+
+.canvas-chip.is-current text {
+  fill: var(--bg);
+  font-weight: 600;
+}
+
+.canvas-chip .canvas-chip-line {
+  stroke: none;
+}
+
+.canvas-chip-tag {
+  fill: none;
+  stroke: var(--graph-tag-fg);
+}
+
+.canvas-chip-warning {
+  fill: none;
+  stroke: var(--graph-warning);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.canvas-chip.is-current .canvas-chip-warning {
+  stroke: var(--bg);
+}
+
+.canvas-tip {
+  position: absolute;
+  z-index: var(--z-canvas-ui);
+  max-width: 340px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--border));
+  border-radius: 3px;
+  background: var(--vscode-editorHoverWidget-background, var(--panel));
+  box-shadow: var(--shadow);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.canvas-tip strong {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+
+.canvas-tip span {
+  color: var(--muted);
+}
+
+.canvas-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--text-base);
+}
+
+.canvas-tools {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  z-index: var(--z-canvas-ui);
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  cursor: default;
+}
+
+.canvas-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.canvas-axis-lead button:hover:enabled,
+.canvas-tools button:hover {
+  background: var(--panel-2);
+}
+
+.canvas-axis-lead button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.canvas-axis-lead button:focus-visible,
+.canvas-tools button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--accent));
+  outline-offset: -1px;
+}
+
+.canvas-tools-value {
+  min-width: 38px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ---------- minimap ---------- */
+
+.minimap {
+  flex: none;
+  position: relative;
+  height: 64px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.minimap-bitmap,
+.minimap-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.minimap-svg {
+  cursor: pointer;
+  touch-action: none;
+}
+
+.minimap-meta {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  padding: 0 4px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

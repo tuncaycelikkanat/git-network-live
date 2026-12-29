@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, 'feat/**']
   pull_request:
     branches: [main, develop]
 
@@ -43,3 +43,40 @@ jobs:
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n' | node out/mcp.js > /dev/null
       - if: matrix.os == 'ubuntu-latest'
         run: npm run package
+
+  vscode:
+    name: VS Code ${{ matrix.vscode }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        vscode: [stable]
+        include:
+          # The oldest version that package.json allows.
+          - os: ubuntu-latest
+            vscode: 1.85.0
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      VSCODE_TEST_VERSION: ${{ matrix.vscode }}
+      E2E_SCREENSHOTS: ${{ github.workspace }}/screenshots
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - if: runner.os != 'Linux'
+        run: npm run test:e2e
+      # Old versions do not start in headless mode, so Linux uses a virtual display.
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run test:e2e
+        env:
+          E2E_HEADED: '1'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.os }}-${{ matrix.vscode }}
+          path: screenshots
+          if-no-files-found: ignore

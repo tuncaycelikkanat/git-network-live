@@ -440,11 +440,4 @@ export function getGraphPalette(dark: boolean): GraphPalette {
 }
 
 export const GRAPH_FONT_FAMILY = "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
-export const GRAPH_MONO_FAMILY = "ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace";
 export const EXPORT_LANE_MARGIN = 190;
-
-export function estimateBadgeLength(label: string, maxChars = 28): { display: string; pillLength: number } {
-  const display = label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
-  const pillLength = Math.max(36, Math.round(display.length * 5.7 + 16));
-  return { display, pillLength };
-}

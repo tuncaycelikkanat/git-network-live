@@ -260,4 +260,37 @@ describe('findings rules', () => {
     expect(findings.filter((f) => f.rule === 'content-integrated')).toHaveLength(1);
     expect(findings.filter((f) => f.rule === 'content-integrated')[0].untrusted.branch).toBe('feat/squashed');
   });
+
+  it('groups many merged branches into one finding with a stable id', () => {
+    const base = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const report = (count: number) =>
+      analyzeSnapshot(
+        snapshot({
+          commits: [base],
+          defaultBranch: 'main',
+          defaultSha: base.sha,
+          refs: Array.from({ length: count }, (_, i) => ({
+            name: `feat/${String(i).padStart(2, '0')}`,
+            kind: 'local' as const,
+            sha: base.sha,
+            committerDate: 1,
+            ahead: 0,
+            behind: 50,
+          })),
+        }),
+      ).findings;
+    const findings = report(31);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      rule: 'merged-not-deleted',
+      summary: '31 local branches are already merged into main',
+      evidence: [
+        { fact: 'branch_count', count: 31 },
+        { fact: 'branches_not_listed', count: 11 },
+      ],
+    });
+    expect(findings[0].untrusted.branches).toHaveLength(20);
+    expect(report(2)[0].id).toBe(findings[0].id);
+    expect(report(1)[0].untrusted.branch).toBe('feat/00');
+  });
 });

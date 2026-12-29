@@ -1,31 +1,9 @@
-import { execFile } from 'child_process';
-import { mkdtempSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { join, posix, resolve } from 'path';
+import { posix } from 'path';
+import { forecastBranches } from './conflictForecast';
 import { sanitizeUntrusted, stableFindingId, type Finding, type RepoSnapshot, type SkippedRule } from './findings';
+import { runGit, type GitRunOptions } from './gitRunner';
 
-const SAFE_GIT_CONFIG = [
-  '--no-pager',
-  '--no-replace-objects',
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.pager=cat',
-  '-c',
-  'core.hooksPath=/dev/null',
-  '-c',
-  'core.attributesFile=/dev/null',
-  '-c',
-  'diff.external=',
-  '-c',
-  'i18n.logOutputEncoding=UTF-8',
-  '-c',
-  'log.showSignature=false',
-  '-c',
-  'protocol.ext.allow=never',
-];
-
-const DEEP_ALLOWLIST = new Set(['ls-tree', 'merge-tree', 'rev-parse']);
+const DEEP_ALLOWLIST = new Set(['ls-tree']);
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 const DEFAULT_LARGE_BLOB_BYTES = 5 * 1024 * 1024;
 const MAX_CONFLICT_BRANCHES = 20;
@@ -35,62 +13,23 @@ export interface TreeEntry {
   size: number;
   path: string;
   type?: 'blob' | 'commit';
+  /** The object is not in the repository (for example in a partial clone), so `size` is unknown. */
+  missing?: true;
 }
 
 export interface DeepScanOptions {
   largeBlobBytes?: number;
   includeConflictForecast?: boolean;
   maxConflictBranches?: number;
+  /** Extra options for every git call, from `openRepository`. */
+  git?: GitRunOptions;
 }
 
-function buildDeepEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    const upper = key.toUpperCase();
-    if (upper.startsWith('GIT_') || upper === 'SSH_ASKPASS') continue;
-    env[key] = value;
+function execDeepGit(cwd: string, args: string[], options: GitRunOptions = {}): Promise<string> {
+  if (!DEEP_ALLOWLIST.has(args[0])) {
+    return Promise.reject(new Error(`Disallowed deep-scan git subcommand: ${String(args[0])}`));
   }
-  env.GIT_TERMINAL_PROMPT = '0';
-  env.GIT_OPTIONAL_LOCKS = '0';
-  env.GIT_PAGER = 'cat';
-  env.GIT_NO_LAZY_FETCH = '1';
-  env.LC_ALL = 'C';
-  env.LC_MESSAGES = 'C';
-  for (const [k, v] of Object.entries(extra)) env[k] = v;
-  return env;
-}
-
-function execDeepGit(
-  cwd: string,
-  args: string[],
-  timeout = 30_000,
-  extraEnv: Record<string, string> = {},
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const subcommand = args[0];
-  if (!subcommand || !DEEP_ALLOWLIST.has(subcommand)) {
-    return Promise.reject(new Error(`Disallowed deep-scan git subcommand: ${String(subcommand)}`));
-  }
-
-  return new Promise((resolvePromise, reject) => {
-    execFile(
-      'git',
-      [...SAFE_GIT_CONFIG, ...args],
-      { cwd, maxBuffer: 32 * 1024 * 1024, timeout, windowsHide: true, env: buildDeepEnv(extraEnv) },
-      (error, stdout, stderr) => {
-        if (!error) {
-          resolvePromise({ stdout, stderr, exitCode: 0 });
-          return;
-        }
-        const code = typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : -1;
-        // `git merge-tree --write-tree` exits 1 when conflicts are detected.
-        if (subcommand === 'merge-tree' && code === 1) {
-          resolvePromise({ stdout, stderr, exitCode: 1 });
-          return;
-        }
-        reject(new Error((stderr || error.message || 'git command failed').trim()));
-      },
-    );
-  });
+  return runGit('read', cwd, args, { timeout: 30_000, ...options });
 }
 
 export function parseLsTreeZ(output: string): TreeEntry[] {
@@ -106,7 +45,13 @@ export function parseLsTreeZ(output: string): TreeEntry[] {
     if (meta[1] !== 'blob' && meta[1] !== 'commit') continue;
     const sha = meta[2];
     const size = meta[3] === '-' ? 0 : Number(meta[3]) || 0;
-    entries.push({ sha, size, path: filePath, type: meta[1] });
+    entries.push({
+      sha,
+      size,
+      path: filePath,
+      type: meta[1],
+      ...(meta[3] === 'BAD' ? { missing: true as const } : {}),
+    });
   }
   return entries;
 }
@@ -263,11 +208,13 @@ export async function runDeepScan(
   }
 
   try {
-    const ls = await execDeepGit(snapshot.repoRoot, ['ls-tree', '-r', '-z', '--long', '--end-of-options', defaultSha]);
-    const entries = parseLsTreeZ(ls.stdout);
+    const args = ['ls-tree', '-r', '-z', '--long', '--end-of-options', defaultSha];
+    const entries = parseLsTreeZ(await execDeepGit(snapshot.repoRoot, args, options.git));
     findings.push(...findCaseCollisions(entries));
     findings.push(...findSecretLikePaths(entries));
     findings.push(...findLargeBlobs(entries, options.largeBlobBytes ?? DEFAULT_LARGE_BLOB_BYTES));
+    const missing = entries.filter((entry) => entry.missing).length;
+    if (missing > 0) skipped.push({ rule: 'large-blob', why: `missing_objects_${missing}` });
   } catch {
     skipped.push({ rule: 'tree-scan', why: 'ls_tree_failed' });
   }
@@ -288,65 +235,31 @@ export async function runDeepScan(
     skipped.push({ rule: 'conflict-forecast:overflow', why: `capped_at_${maxBranches}` });
   }
 
-  // Isolate merge-tree object writes in a temporary ODB so the target repo stays 100% read-only.
-  let tempObjDir: string | null = null;
-  let extraEnv: Record<string, string> = {};
-  try {
-    const realObjectsRel = (await execDeepGit(snapshot.repoRoot, ['rev-parse', '--git-path', 'objects'])).stdout.trim();
-    const realObjectsDir = resolve(snapshot.repoRoot, realObjectsRel);
-    tempObjDir = mkdtempSync(join(tmpdir(), 'gnl-odb-'));
-    extraEnv = {
-      GIT_OBJECT_DIRECTORY: tempObjDir,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: realObjectsDir,
-    };
-
-    for (const branch of candidates) {
-      try {
-        const res = await execDeepGit(
-          snapshot.repoRoot,
-          ['merge-tree', '--write-tree', '--no-messages', '--name-only', '--end-of-options', defaultSha, branch.sha],
-          30_000,
-          extraEnv,
-        );
-        if (res.exitCode === 1) {
-          findings.push({
-            id: stableFindingId('conflict-forecast', [snapshot.defaultBranch, branch.name, branch.sha]),
-            rule: 'conflict-forecast',
-            sev: 'warn',
-            conf: 'certain',
-            summary: 'Merging branch into the default branch would produce conflicts',
-            evidence: [{ fact: 'merge_tree_conflict', sha: branch.sha.slice(0, 8) }],
-            untrusted: { branch: sanitizeUntrusted(branch.name) },
-            benign: ['expected divergence on long-lived branch'],
-            fix: {
-              risk: 'local_write',
-              needs_human: true,
-              hint: 'rebase or merge default branch locally and resolve conflicts',
-            },
-          });
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message.toLowerCase() : '';
-        if (msg.includes('unrelated histories')) {
-          continue;
-        }
-        if (msg.includes('unknown option') || msg.includes('usage:')) {
-          skipped.push({ rule: 'conflict-forecast', why: 'git_version_lt_2_38' });
-          break;
-        }
-        skipped.push({ rule: 'conflict-forecast', why: 'merge_tree_failed' });
-        break;
-      }
+  const forecasts = await forecastBranches(snapshot.repoRoot, defaultSha, candidates, undefined, options.git);
+  const failures = new Set<string>();
+  for (const branch of candidates) {
+    const forecast = forecasts.get(branch.name);
+    if (forecast?.status === 'unknown' && forecast.reason !== 'unrelated_histories') {
+      failures.add(forecast.reason ?? 'merge_tree_failed');
     }
-  } finally {
-    if (tempObjDir) {
-      try {
-        rmSync(tempObjDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      } catch {
-        // Ignore transient Windows temp cleanup lock.
-      }
-    }
+    if (forecast?.status !== 'conflict') continue;
+    findings.push({
+      id: stableFindingId('conflict-forecast', [snapshot.defaultBranch, branch.name, branch.sha]),
+      rule: 'conflict-forecast',
+      sev: 'warn',
+      conf: 'certain',
+      summary: 'Merging branch into the default branch would produce conflicts',
+      evidence: [{ fact: 'merge_tree_conflict', sha: branch.sha.slice(0, 8) }],
+      untrusted: { branch: sanitizeUntrusted(branch.name) },
+      benign: ['expected divergence on long-lived branch'],
+      fix: {
+        risk: 'local_write',
+        needs_human: true,
+        hint: 'rebase or merge default branch locally and resolve conflicts',
+      },
+    });
   }
+  for (const why of failures) skipped.push({ rule: 'conflict-forecast', why });
 
   return { findings, skipped };
 }

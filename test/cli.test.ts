@@ -112,4 +112,27 @@ describe('CLI (headless JSON)', () => {
     repos.push(notARepo);
     expect(await runCli(['health', '--repo', notARepo], io)).toBe(2);
   });
+
+  it('prints errors without terminal control characters', async () => {
+    const err: string[] = [];
+    const io = { out: () => undefined, err: (s: string) => err.push(s) };
+    const evil = 'x\u001b]0;title\u0007\u001b[2J';
+    expect(await runCli(['health', '--repo', evil], io)).toBe(2);
+    expect(await runCli([evil], io)).toBe(2);
+    expect(await runCli(['health', `--${evil}`], io)).toBe(2);
+    // eslint-disable-next-line no-control-regex
+    expect(err.join('')).not.toMatch(/[\u001b\u0007]/);
+  });
+
+  it('opens a bare repository passed by path', async () => {
+    const repo = initRepo();
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'root');
+    const bare = `${repo}.git`;
+    repos.push(bare);
+    git(repo, 'clone', '-q', '--bare', repo, bare);
+    const out: string[] = [];
+    const io = { out: (s: string) => out.push(s), err: () => undefined };
+    expect(await runCli(['health', '--repo', bare, '--deep', '--json'], io)).toBe(0);
+    expect(JSON.parse(out[0]).scope.commits).toBe(1);
+  });
 });
