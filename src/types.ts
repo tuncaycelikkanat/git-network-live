@@ -3,12 +3,9 @@ import type { Finding } from './findings';
 export const BUILTIN_THEME_IDS = [
   'github-dark',
   'github-light',
-  'tokyo-night',
-  'catppuccin-mocha',
-  'nord',
   'dracula',
-  'gruvbox-dark',
-  'solarized-light',
+  'strawberry-milk',
+  'cherry-night',
   'high-contrast',
 ] as const;
 
@@ -29,12 +26,17 @@ export interface Author {
   commitCount: number;
 }
 
+/** Lines a commit added and deleted. */
+export type LineCounts = [added: number, deleted: number];
+
 export interface Commit {
   sha: string;
   parents: string[];
   authorKey: string;
   authorName: string;
   authorEmail: string;
+  /** The author as findings name them, when that is not the name and address above. */
+  identity?: string;
   authorColor: string;
   authorColorLight: string;
   date: number;
@@ -138,6 +140,8 @@ export type HostToWebview =
   | { type: 'working'; state: WorkingState }
   /** Predicted result of merging each local branch into `base`. Keys are branch names. */
   | { type: 'forecast'; base: string; results: Record<string, BranchForecast> }
+  /** Changed lines of each commit. Commits that could not be counted are missing. */
+  | { type: 'commitSizes'; sizes: Record<string, LineCounts>; /** The last request was dropped. */ interrupted?: true }
   | { type: 'repos'; repos: RepoChoice[]; current: string }
   | { type: 'loadError'; message: string }
   | {
@@ -163,6 +167,8 @@ export type HostToWebview =
       deepScanned?: boolean;
       deepScanning?: boolean;
       deepSkipped?: string[];
+      /** Tips of the branches that the findings name, which can be older than the loaded commits. */
+      branchTips?: Record<string, string>;
     }
   | { type: 'searchResults'; query: string; commits: Commit[]; truncated: boolean; failed?: boolean }
   | { type: 'toast'; message: string; level: 'info' | 'warn' | 'error' }
@@ -201,15 +207,21 @@ export type WebviewToHost =
   | { type: 'searchHistory'; query: string; branches?: string[] }
   | { type: 'action'; action: GitAction }
   | { type: 'requestForecast' }
+  | { type: 'requestSizes'; shas: string[] }
   | { type: 'selectRepo'; root: string }
   | { type: 'openChange'; path: string; state: ChangedPath['state'] }
   | { type: 'openScm' }
   /** Open the working-tree version of a file. */
   | { type: 'openFile'; path: string }
+  /** Open a file that a finding names. Where it is not in the working tree, show it as of `sha` or the default branch. */
+  | { type: 'openFound'; path: string; line?: number; sha?: string }
   /** Open a page under `webUrl`: a commit, an issue mentioned in a message, or a new pull request for a branch. */
   | { type: 'openWeb'; page: 'commit' | 'issue' | 'pullRequest'; value: string }
   | { type: 'saveView'; view: string }
   | { type: 'showLog' };
+
+/** Commits per `requestSizes` message: their ids have to fit on a Windows command line. */
+export const MAX_SIZE_REQUEST = 300;
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 const FINDING_ID_RE = /^f-[0-9a-f]{6,16}$/i;
@@ -293,6 +305,10 @@ export function isWebviewToHost(value: unknown): value is WebviewToHost {
     case 'openScm':
     case 'showLog':
       return true;
+    case 'requestSizes':
+      return (
+        Array.isArray(msg.shas) && msg.shas.length > 0 && msg.shas.length <= MAX_SIZE_REQUEST && msg.shas.every(isSha)
+      );
     case 'saveView':
       return isNonEmptyStr(msg.view, 4096);
     case 'action':
@@ -301,6 +317,12 @@ export function isWebviewToHost(value: unknown): value is WebviewToHost {
       return isNonEmptyStr(msg.root, 4096);
     case 'openFile':
       return isNonEmptyStr(msg.path, 4096);
+    case 'openFound':
+      return (
+        isNonEmptyStr(msg.path, 4096) &&
+        (msg.line === undefined || (Number.isSafeInteger(msg.line) && Number(msg.line) > 0)) &&
+        (msg.sha === undefined || isSha(msg.sha))
+      );
     case 'openWeb':
       return (
         (msg.page === 'commit' && isSha(msg.value)) ||

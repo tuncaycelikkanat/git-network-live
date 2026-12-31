@@ -178,6 +178,12 @@ vi.mock('vscode', () => ({
       toString: () => [base.fsPath, ...parts].join('/'),
     }),
   },
+  Range: class Range {
+    constructor(
+      public line: number,
+      public character: number,
+    ) {}
+  },
   ProgressLocation: { Window: 10, Notification: 15 },
   ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
   ViewColumn: { Active: 1 },
@@ -706,6 +712,7 @@ describe('extension host with mocked vscode and a real git repository', () => {
     mocks.posted.length = 0;
     await handler({ type: 'refresh' });
     const refreshed = await waitForPosted((message) => message.type === 'findings');
+    expect(refreshed.branchTips).toBeTypeOf('object');
     expect(refreshed.deepScanned).toBe(true);
     expect(hasSecret(refreshed)).toBe(true);
 
@@ -778,6 +785,12 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect(repositories.repos).toHaveLength(1);
 
     const handler = mocks.messageHandlers[0];
+    const { headSha } = (await waitForPosted((message) => message.type === 'init')).data;
+    await handler({ type: 'requestSizes', shas: [headSha] });
+    expect((await waitForPosted((message) => message.type === 'commitSizes')).sizes[headSha][0]).toBeGreaterThan(0);
+    // An answer always comes, or the graph would wait for it forever.
+    await handler({ type: 'requestSizes', shas: ['f'.repeat(40)] });
+    await waitForPosted((message) => message.type === 'commitSizes' && Object.keys(message.sizes).length === 0);
     await handler({ type: 'requestForecast' });
     const forecast = await waitForPosted((message) => message.type === 'forecast');
     expect(forecast.base).toBe('main');
@@ -800,6 +813,19 @@ describe('extension host with mocked vscode and a real git repository', () => {
     expect((mocks.executeCommand.mock.calls as any[])[0][1].fsPath).toBe(
       join(working ? repositories.current : repo, 'new.txt'),
     );
+
+    // Files of a finding: on their line, or as of a commit when they are not in the working tree.
+    mocks.executeCommand.mockClear();
+    await handler({ type: 'openFound', path: 'new.txt', line: 3 });
+    await handler({ type: 'openFound', path: 'a.txt', sha: headSha });
+    await handler({ type: 'openFound', path: 'missing.txt', sha: headSha });
+    await handler({ type: 'openFound', path: '../outside.txt', sha: headSha });
+    await eventually(() => expect(mocks.executeCommand).toHaveBeenCalledTimes(2));
+    await waitForPosted((message) => message.type === 'toast' && message.message === 'Could not open missing.txt');
+    const calls = mocks.executeCommand.mock.calls as any[];
+    const [found, old] = [calls.find((call) => call[2]), calls.find((call) => !call[2])];
+    expect(found[2].selection.line).toBe(2);
+    expect(JSON.parse(old[1].query)).toMatchObject({ b: headSha, path: 'a.txt' });
 
     // A deleted file has no real path but still has a diff.
     mocks.executeCommand.mockClear();

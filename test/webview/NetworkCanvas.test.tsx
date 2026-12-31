@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { fireEvent, render } from '@testing-library/preact';
+import { fireEvent, render, screen } from '@testing-library/preact';
 import { useState } from 'preact/hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildGraphLayout, clampViewport, fitViewport, latestViewport, verticalScale } from '../../src/graphLayout';
+import { buildGraphLayout, clampViewport, fitViewport, latestViewport } from '../../src/graphLayout';
 import type { Commit, Viewport } from '../../src/types';
 import type { NetworkCanvasProps } from '../../webview/contracts';
 import { NetworkCanvas } from '../../webview/NetworkCanvas';
@@ -96,7 +96,6 @@ function setup(commits = history(), overrides: Partial<NetworkCanvasProps> = {})
         hasMore={false}
         loadingMore={false}
         highlightedAuthor={null}
-        fitToken={0}
         latestToken={0}
         {...calls}
         {...(props as { commits: Commit[] })}
@@ -124,6 +123,8 @@ function setup(commits = history(), overrides: Partial<NetworkCanvasProps> = {})
     },
   };
 }
+
+const fit = () => fireEvent.click(screen.getByRole('button', { name: /fit/i }));
 
 const layouts = new WeakMap<Commit[], ReturnType<typeof buildGraphLayout>>();
 function layoutOf(commits: Commit[]) {
@@ -192,6 +193,23 @@ describe('NetworkCanvas view', () => {
     expect((300 - viewport().x) / viewport().k).toBeCloseTo(world, 6);
   });
 
+  it('zooms with the plain wheel when chosen, and still moves sideways', async () => {
+    const { canvas, viewport } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 }, wheel: 'zoom' });
+    await settle();
+    const y = viewport().y;
+    fireEvent.wheel(canvas, { deltaX: 30, deltaY: 4 });
+    await settle();
+    expect(viewport().x).toBe(-930);
+    fireEvent.wheel(canvas, { deltaX: 0, deltaY: 50, shiftKey: true });
+    await settle();
+    expect(viewport()).toEqual({ x: -980, y: expect.closeTo(y, -1), k: 1 });
+    const world = (300 - viewport().x) / viewport().k;
+    fireEvent.wheel(canvas, { deltaY: -100, clientX: 300, clientY: 100 });
+    await settle();
+    expect(viewport().k).toBeGreaterThan(1.1);
+    expect((300 - viewport().x) / viewport().k).toBeCloseTo(world, 6);
+  });
+
   it('adds up wheel events that arrive before the parent renders', () => {
     const { canvas, onViewportChange } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 } });
     fireEvent.wheel(canvas, { deltaX: 10 });
@@ -228,7 +246,8 @@ describe('NetworkCanvas view', () => {
     const { viewport, update, getByText } = setup(commits);
     await settle();
     const layout = layoutOf(commits);
-    await update({ fitToken: 1 });
+    fit();
+    await settle();
     expect(viewport()).toEqual(fitViewport(layout, SIZE));
     expect(viewport().k).toBeLessThan(0.2);
     await update({ latestToken: 1 });
@@ -279,6 +298,7 @@ describe('NetworkCanvas drawing', () => {
 
   it('draws horizontal labels, the current branch, merged branch names and conflict marks', async () => {
     const { container } = setup(history(), {
+      graphStyle: 'metro',
       headSha: sha('a4'),
       forecasts: { wip: { status: 'conflict', files: ['src/a.ts'] }, main: { status: 'clean', files: [] } },
     });
@@ -315,20 +335,28 @@ describe('NetworkCanvas drawing', () => {
   });
 
   it('draws the whole history with few elements when zoomed out', async () => {
-    const { container, update } = setup(line(600));
+    const { container } = setup(line(600));
     await settle();
-    await update({ fitToken: 1 });
+    fit();
+    await settle();
     expect(container.querySelectorAll('g[data-node]').length).toBeLessThan(5);
     expect(container.querySelector('.is-dots')?.getAttribute('d')?.match(/M/g)).toHaveLength(600);
     expect(container.querySelector('.canvas-chip.is-current text')?.textContent).toBe('main');
   });
 
   it('keeps a branch name at the left edge while the branch runs past it', async () => {
-    const { container } = setup(line(80));
+    const { container } = setup(line(80), { viewport: { x: -900, y: 0, k: 1 } });
     await settle();
     const name = container.querySelector('.canvas-names .canvas-chip')!;
     expect(name.querySelector('text')?.textContent).toBe('main');
     expect(name.getAttribute('transform')).toMatch(/^translate\(6 /);
+  });
+
+  it('does not repeat a branch name while the label at its tip is in view', async () => {
+    const { container } = setup(line(80));
+    await settle();
+    expect(container.querySelector('.canvas-chip.is-current')).not.toBeNull();
+    expect(container.querySelector('.canvas-names .canvas-chip')).toBeNull();
   });
 
   it('marks pauses on the time axis', async () => {
@@ -372,12 +400,13 @@ describe('NetworkCanvas interaction', () => {
 
   it('finds commits by position, so that zoomed out dots stay usable', async () => {
     const commits = line(600);
-    const { canvas, viewport, onSelect, update } = setup(commits);
+    const { canvas, viewport, onSelect } = setup(commits);
     await settle();
-    await update({ fitToken: 1 });
+    fit();
+    await settle();
     const node = layoutOf(commits).nodes.get(sha('d300x'))!;
     const { x, y, k } = viewport();
-    fireEvent.click(canvas, { clientX: node.x * k + x, clientY: node.y * verticalScale(k) + y + 3, ctrlKey: true });
+    fireEvent.click(canvas, { clientX: node.x * k + x, clientY: node.y * k + y + 3, ctrlKey: true });
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(onSelect.mock.calls[0][1]).toBe(true);
     onSelect.mockClear();
@@ -462,6 +491,8 @@ describe('NetworkCanvas interaction', () => {
 describe('viewport limits', () => {
   it('never loses the graph and allows a lower zoom for long histories', () => {
     const layout = layoutOf(line(600));
+    // A graph that is a little too tall starts at the top, so the names below it are not cut off.
+    expect(latestViewport({ ...layout, height: SIZE.height + 20 }, SIZE, null).y).toBeLessThanOrEqual(0);
     const far = clampViewport({ x: 1e9, y: -1e9, k: 1 }, layout, SIZE);
     expect(far.x).toBeLessThan(SIZE.width);
     expect(far.y + layout.height).toBeGreaterThan(0);

@@ -1,7 +1,7 @@
 import { memo } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
-import { clampViewport, verticalScale, type GraphLayout } from '../../src/graphLayout';
+import { clampViewport, type GraphLayout } from '../../src/graphLayout';
 import type { Viewport } from '../../src/types';
 import { getGraphPalette, type GraphPalette } from '../theme';
 import { clamp } from '../utils';
@@ -107,7 +107,6 @@ export const Minimap = memo(function Minimap({
   const palette = customPalette ?? getGraphPalette(dark);
   const area = extent(layout);
   const { x, y, k } = viewport;
-  const ky = verticalScale(k);
 
   const updateFromEvent = (event: JSX.TargetedPointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
@@ -115,15 +114,15 @@ export const Minimap = memo(function Minimap({
     const pointX = clamp((event.clientX - box.left) / box.width, 0, 1) * area.width - PAD_X;
     const pointY = clamp((event.clientY - box.top) / box.height, 0, 1) * area.height - PAD_Y;
     onViewportChange(
-      clampViewport({ x: viewSize.width / 2 - pointX * k, y: viewSize.height / 2 - pointY * ky, k }, layout, viewSize),
+      clampViewport({ x: viewSize.width / 2 - pointX * k, y: viewSize.height / 2 - pointY * k, k }, layout, viewSize),
     );
   };
 
   const percent = (value: number) => `${clamp(value, -0.05, 1.05) * 100}%`;
   const left = (-x / k + PAD_X) / area.width;
-  const top = (-y / ky + PAD_Y) / area.height;
+  const top = (-y / k + PAD_Y) / area.height;
   const right = left + viewSize.width / k / area.width;
-  const bottom = top + viewSize.height / ky / area.height;
+  const bottom = top + viewSize.height / k / area.height;
 
   return (
     <div className="minimap" role="region" aria-label="Graph minimap">

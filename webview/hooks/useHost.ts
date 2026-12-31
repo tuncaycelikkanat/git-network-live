@@ -15,10 +15,17 @@ export interface Host {
   setState: (state: unknown) => void;
 }
 
-/** VS Code allows a single `acquireVsCodeApi` call per page, so only App may use this hook. */
+let known: { acquire: typeof acquireVsCodeApi; api: VsCodeApi } | null = null;
+
+/** VS Code allows a single `acquireVsCodeApi` call per page, so an App that starts again after an error reuses the result. */
+function vsCodeApi(): VsCodeApi {
+  if (known?.acquire !== acquireVsCodeApi) known = { acquire: acquireVsCodeApi, api: acquireVsCodeApi() };
+  return known.api;
+}
+
 export function useHost(): Host {
   return useMemo(() => {
-    const api = acquireVsCodeApi();
+    const api = vsCodeApi();
     return {
       post: (message) => api.postMessage(message),
       getState: () => api.getState(),

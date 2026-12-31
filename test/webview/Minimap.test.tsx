@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
-import { buildGraphLayout, verticalScale, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
+import { buildGraphLayout, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
 import { Minimap } from '../../webview/components/Minimap';
 
 const layoutCommit = (overrides: Partial<LayoutCommit>): LayoutCommit => ({
@@ -61,7 +61,7 @@ describe('Minimap', () => {
     const pointY = -padY + 0.5 * vbH;
     expect(onViewportChange).toHaveBeenCalledWith({
       x: (800 - Math.max(1, graph.width) * 2) / 2,
-      y: 600 / 2 - pointY * verticalScale(2),
+      y: 600 / 2 - pointY * 2,
       k: 2,
     });
   });

@@ -1,4 +1,4 @@
-import type { RefObject } from 'preact';
+import type { ComponentChildren, RefObject } from 'preact';
 import { ChevronDownIcon, ChevronUpIcon, CloseIcon, FilterIcon, SearchIcon } from './Icons';
 
 export interface SearchBoxProps {
@@ -15,6 +15,8 @@ export interface SearchBoxProps {
   /** Why the toggle has no effect in this view. */
   onlyMatchesDisabled?: string;
   onOnlyMatchesChange: (onlyMatches: boolean) => void;
+  /** Filters at the end of the field. */
+  children?: ComponentChildren;
 }
 
 export function SearchBox({
@@ -28,6 +30,7 @@ export function SearchBox({
   onlyMatches,
   onlyMatchesDisabled,
   onOnlyMatchesChange,
+  children,
 }: SearchBoxProps) {
   const searching = value.trim().length > 0;
   const total = `${matchCount.toLocaleString()}${pending ? '+' : ''}`;
@@ -107,6 +110,11 @@ export function SearchBox({
             <CloseIcon />
           </button>
         </>
+      )}
+      {children && (
+        <div className="search-filters" role="group" aria-label="Filters">
+          {children}
+        </div>
       )}
     </div>
   );

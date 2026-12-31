@@ -330,7 +330,7 @@ describe('App', () => {
       findings: [finding('f-aaaaaa', 'warn', sha), finding('f-bbbbbb', 'info')],
       suppressed: [],
     });
-    expect(document.querySelector('.health-button .count-badge')?.textContent).toBe('1');
+    expect(document.querySelector('.health-button .corner-badge')?.textContent).toBe('1');
     fireEvent.click(document.querySelector('.health-button')!);
     fireEvent.click(button(`Show ${sha.slice(0, 8)}`));
     await waitFor(() => expect(row(sha)?.getAttribute('aria-selected')).toBe('true'));
@@ -346,8 +346,52 @@ describe('App', () => {
       deepScanned: true,
       deepSkipped: ['large-blob'],
     });
-    expect(document.querySelector('.scan-state')?.textContent).toContain('Not checked: large-blob');
-    expect(document.querySelector('.health-button .count-badge')).toBeNull();
+    expect(document.querySelector('.scan-state')?.textContent).toContain('Not fully checked: large files');
+    expect(document.querySelector('.health-button .corner-badge')).toBeNull();
+  });
+
+  it('opens health and settings at the side even in a narrow window, and details below', async () => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(560);
+    render(<App />);
+    await open();
+    const main = () => document.querySelector('.main')!.className;
+    fireEvent.click(document.querySelector('.health-button')!);
+    expect(main()).toContain('dock-right');
+    expect(document.querySelector<HTMLElement>('.dock-slot')!.style.width).toBe('260px');
+    fireEvent.click(document.querySelector('.health-button')!);
+    fireEvent.click(row(initialData.commits[2].sha)!);
+    expect(main()).toContain('dock-bottom');
+  });
+
+  it('shows the commits of the people that a finding names', async () => {
+    render(<App />);
+    await open();
+    const [{ authorName, authorEmail, authorKey }] = initialData.commits;
+    // An alias in the settings gave this person another name than their commits have.
+    const commits = initialData.commits.map((commit) =>
+      commit.authorKey === authorKey
+        ? { ...commit, authorName: 'Alias', identity: `${authorName} <${authorEmail}>` }
+        : commit,
+    );
+    send({ type: 'update', data: { ...initialData, commits }, config, appended: false });
+    const split: Finding = {
+      id: 'f-cccccc',
+      rule: 'identity-split',
+      sev: 'info',
+      conf: 'likely',
+      summary: '2 git identities look like one author',
+      evidence: [],
+      untrusted: { identities: [`${authorName} <${authorEmail}>`, 'Nobody <nobody@example.com>'] },
+      benign: [],
+      fix: { risk: 'none', needs_human: true, hint: 'check it' },
+    };
+    send({ type: 'findings', findings: [split], suppressed: [] });
+    fireEvent.click(document.querySelector('.health-button')!);
+    fireEvent.click(button('Show their commits'));
+    const own = initialData.commits.filter((commit) => commit.authorKey === authorKey).map((commit) => commit.sha);
+    expect(own.length).toBeLessThan(initialData.commits.length);
+    await waitFor(() => expect(rowShas()).toEqual(own));
+    expect(dock()?.getAttribute('aria-label')).toBe('Repository health');
   });
 
   it('asks for a forecast after loading and again only when a branch moves', async () => {
@@ -466,6 +510,58 @@ describe('App', () => {
     expect(count('saveView')).toBe(0);
   });
 
+  it('keeps the graph style for every repository and counts lines only for a style that shows them', async () => {
+    saved = { repos: { fixture: { graphStyle: 'metro' } }, last: { graphStyle: 'nonsense' } };
+    render(<App />);
+    await open();
+    const choose = (name: string) => fireEvent.click(screen.getByRole('radio', { name }));
+    fireEvent.click(button('Settings'));
+    expect(screen.getByRole('radio', { name: 'Classic' }).getAttribute('aria-checked')).toBe('true');
+    choose('Hearts');
+    await waitFor(() => expect(last('saveView')?.view).toContain('"graphStyle":"hearts"'));
+    expect(count('requestSizes')).toBe(0);
+    choose('Zooms');
+    await waitFor(() => expect(last('saveView')?.view).toContain('"wheel":"zoom"'));
+
+    choose('River');
+    await waitFor(() => expect(count('requestSizes')).toBe(1));
+    const { shas } = last('requestSizes')!;
+    expect(shas).toHaveLength(initialData.commits.length);
+    // The second one is what a host that has not been restarted since an update still sends.
+    send({ type: 'commitSizes', sizes: { [shas[0]]: [4000, 1000], [shas[1]]: 12 as never } });
+    // Commits that could not be counted are not asked for again.
+    await wait(50);
+    expect(count('requestSizes')).toBe(1);
+  });
+
+  it('asks again for sizes that a failed switch interrupted, and exports only when all are known', async () => {
+    saved = { repos: {}, last: { graphStyle: 'river', view: 'list' } };
+    render(<App />);
+    await open();
+    fireEvent.click(button('List'));
+    expect(count('requestSizes')).toBe(0);
+    fireEvent.click(button('More'));
+    menuItem('Export network as SVG');
+    await waitFor(() => expect(count('requestSizes')).toBe(1));
+    send({ type: 'commitSizes', sizes: {}, interrupted: true });
+    await waitFor(() => expect(count('requestSizes')).toBe(2));
+    expect(count('exportSvg')).toBe(0);
+    const { shas } = last('requestSizes')!;
+    send({ type: 'commitSizes', sizes: Object.fromEntries(shas.map((sha) => [sha, [1, 1]])) });
+    await waitFor(() => expect(count('exportSvg')).toBe(1));
+  });
+
+  it('starts again after an error without asking VS Code for its API twice', async () => {
+    const acquire = vi.fn((globalThis as unknown as { acquireVsCodeApi: () => unknown }).acquireVsCodeApi);
+    vi.stubGlobal('acquireVsCodeApi', acquire);
+    render(<App />).unmount();
+    render(<App />);
+    await open();
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(count('ready')).toBe(2);
+    vi.unstubAllGlobals();
+  });
+
   it('survives saved state of an unknown shape', async () => {
     saved = { repos: { fixture: { view: 7, splitRatio: 'x', branches: [3], dateFrom: 'yesterday' } }, last: null };
     render(<App />);
@@ -503,7 +599,7 @@ describe('App', () => {
     window.dispatchEvent(new MessageEvent('message', { data: null }));
     for (const [theme, applied, light] of [
       ['github-light', 'github-light', true],
-      ['tokyo-night', 'tokyo-night', false],
+      ['dracula', 'dracula', false],
       ['dark', 'github-dark', false],
       ['light', 'github-light', true],
     ] as const) {
@@ -515,10 +611,11 @@ describe('App', () => {
     expect(document.body.dataset.theme).toBe('auto');
     expect(document.body.classList.contains('theme-light')).toBe(true);
 
-    fireEvent.click(button('More'));
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Nord' }));
-    expect(last('setTheme')).toEqual({ type: 'setTheme', theme: 'nord' });
-    expect(document.body.dataset.theme).toBe('nord');
+    fireEvent.click(button('Settings'));
+    expect(dock()?.getAttribute('aria-label')).toBe('Settings');
+    fireEvent.click(screen.getByRole('radio', { name: 'Dracula' }));
+    expect(last('setTheme')).toEqual({ type: 'setTheme', theme: 'dracula' });
+    expect(document.body.dataset.theme).toBe('dracula');
   });
 
   it('supports the global shortcuts', async () => {
@@ -537,9 +634,10 @@ describe('App', () => {
     fireEvent.keyDown(window, { key: 'm' });
     await waitFor(() => expect(document.querySelector('.minimap')).not.toBeNull());
     fireEvent.keyDown(window, { key: 'l' });
-    fireEvent.click(button('More'));
-    expect(screen.getByRole('menuitemcheckbox', { name: /Group network/ }).getAttribute('aria-checked')).toBe('true');
-    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    fireEvent.click(button('Settings'));
+    expect(screen.getByRole('radio', { name: 'Author' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(dock()).toBeNull();
 
     fireEvent.keyDown(window, { key: '?' });
     const help = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });

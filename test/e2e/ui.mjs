@@ -156,11 +156,44 @@ try {
   await waitFor(async () => (await graph.locator('[title*="onflict"]').count()) > 0, 'the conflict forecast');
   await step('opens and forecasts conflicts');
 
+  const style = async (name) => {
+    await graph.getByRole('button', { name: 'Settings', exact: true }).click();
+    await graph.getByRole('radio', { name, exact: true }).click();
+    await graph.getByRole('radio', { name, exact: true }).press('Escape');
+  };
+  await style('Cats');
+  await waitFor(async () => (await graph.locator('.canvas-marks ellipse').count()) > 0, 'the cats');
+  await step('changes the graph style');
+  await style('River');
+  await waitFor(async () => (await graph.locator('.canvas-activity path').count()) > 0, 'the river');
+  const strip = await graph.locator('.canvas-activity').boundingBox();
+  await waitFor(async () => {
+    // Which commits are in view depends on the window, so the pointer looks for one.
+    for (let x = strip.width - 20; x > 0; x -= 15) {
+      await graph.locator('.canvas-activity').hover({ position: { x, y: 30 } });
+      const tip = graph.locator('.canvas-tip.is-bar');
+      if ((await tip.count()) > 0 && /\+\d+ −\d+ lines?/.test(await tip.textContent())) return true;
+    }
+    return false;
+  }, 'the added and deleted lines');
+  await step('draws the river');
+  await style('Classic');
+
   await menu(chip('feature/clean'), /^Merge feature\/clean/);
   const before = head();
   await choose('Always create a merge commit');
   await waitFor(() => head() !== before, 'the merge');
   assert.strictEqual(git('show', 'HEAD:export.txt'), '1');
+
+  await graph.locator('.health-button').click();
+  await graph.locator('.finding-target', { hasText: 'feature/clean' }).first().click();
+  const tip = git('rev-parse', 'feature/clean');
+  await waitFor(
+    async () => (await graph.locator(`.commit-list [data-id="${tip}"][aria-selected="true"]`).count()) > 0,
+    'the branch that the finding names',
+  );
+  await graph.getByRole('button', { name: 'Close repository health' }).click();
+  await step('leads from a finding to its branch');
   await step('merges a branch');
 
   await undo();

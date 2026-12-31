@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, within } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
+import { ErrorBoundary } from '../../webview/components/ErrorBoundary';
 import { Minimap } from '../../webview/components/Minimap';
 import { Toolbar, type ToolbarProps } from '../../webview/components/Toolbar';
 import { CommitDetails } from '../../webview/components/CommitDetails';
@@ -18,7 +19,7 @@ import {
   type MenuEntry,
   type MenuItem,
 } from '../../webview/menus';
-import { buildGraphLayout, verticalScale, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
+import { buildGraphLayout, type GraphLayout, type LayoutCommit } from '../../src/graphLayout';
 import type { Commit, FileChange, RefTarget } from '../../src/types';
 import { EMPTY_TREE } from '../../webview/utils';
 import { makeWorking } from '../helpers/fixture';
@@ -106,7 +107,7 @@ describe('Minimap', () => {
     const pointY = -padY + 0.5 * vbH;
     expect(onViewportChange).toHaveBeenCalledWith({
       x: (800 - Math.max(1, graph.width) * 2) / 2,
-      y: 600 / 2 - pointY * verticalScale(2),
+      y: 600 / 2 - pointY * 2,
       k: 2,
     });
   });
@@ -266,16 +267,9 @@ describe('Toolbar', () => {
     problemCount: 0,
     healthOpen: false,
     onToggleHealth: vi.fn(),
-    layoutMode: 'branch',
-    onLayoutModeChange: vi.fn(),
-    theme: 'auto',
-    onThemeChange: vi.fn(),
-    showTags: true,
-    onShowTagsChange: vi.fn(),
-    showMinimap: false,
-    onShowMinimapChange: vi.fn(),
+    settingsOpen: false,
+    onToggleSettings: vi.fn(),
     onShowWorking: vi.fn(),
-    onFitNetwork: vi.fn(),
     onExportSvg: vi.fn(),
     onExportPng: vi.fn(),
     fullscreen: false,
@@ -299,8 +293,8 @@ describe('Toolbar', () => {
 
   it('shows the branch with its distance to the upstream', () => {
     render(<Toolbar {...makeProps()} />);
-    expect(screen.getByLabelText('2 ahead')).toBeTruthy();
-    expect(screen.getByLabelText('1 behind')).toBeTruthy();
+    expect(button('Push, 2 ahead').title).toBe('Push 2 commits of main');
+    expect(button('Pull, 1 behind').title).toBe('Pull 1 commit into main');
     expect(document.querySelector('.branch-status')?.getAttribute('title')).toContain(
       '2 ahead of and 1 behind origin/main',
     );
@@ -371,7 +365,7 @@ describe('Toolbar', () => {
     const { rerender } = render(<Toolbar {...makeProps()} />);
     expect(button('Health')).toBeTruthy();
     rerender(<Toolbar {...makeProps({ problemCount: 3 })} />);
-    expect(button(/Health 3|Health3/)).toBeTruthy();
+    expect(button('Health, 3 to look at')).toBeTruthy();
   });
 
   it('moves through the overflow menu with the keyboard and offers undo', () => {
@@ -384,13 +378,13 @@ describe('Toolbar', () => {
     const focused = () => document.activeElement?.textContent;
     expect(focused()).toBe('Undo merge of feature/x');
     press('End');
-    expect(focused()).toBe('High Contrast');
+    expect(focused()).toContain('Keyboard shortcuts');
     press('ArrowDown');
     expect(focused()).toBe('Undo merge of feature/x');
-    press('t');
-    expect(focused()).toBe('Tags');
-    press('t');
-    expect(focused()).toBe('Tokyo Night');
+    press('e');
+    expect(focused()).toBe('Export network as SVG');
+    press('e');
+    expect(focused()).toBe('Export network as PNG');
     press('Home');
     fireEvent.click(document.activeElement!);
     expect(props.onAction).toHaveBeenCalledWith({ kind: 'undo' });
@@ -414,6 +408,7 @@ describe('DetailsPanel', () => {
     children: [commit({ sha: '4'.repeat(40), subject: 'child commit' })],
     subjectOf: () => undefined,
     isHead: true,
+    dark: true,
     onGoTo: vi.fn(),
     onCopySha: vi.fn(),
     onOpenIssue: null,
@@ -798,5 +793,27 @@ describe('Splitter', () => {
     expect(onMove.mock.calls).toEqual([[30], [-10], [-16]]);
     fireEvent.dblClick(handle);
     expect(onReset).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ErrorBoundary', () => {
+  it('says that something broke instead of freezing, and can try again', () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let broken = true;
+    const Graph = () => {
+      if (broken) throw new Error('number 5 is not iterable');
+      return <p>graph</p>;
+    };
+    render(
+      <ErrorBoundary>
+        <Graph />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole('status').textContent).toContain('number 5 is not iterable');
+    expect(screen.getByRole('status').textContent).toContain('Reload Window');
+    broken = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByText('graph')).toBeTruthy();
+    quiet.mockRestore();
   });
 });

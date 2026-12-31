@@ -8,6 +8,7 @@ import {
   LRUCache,
   countCommits,
   getCommitFiles,
+  getCommitSizes,
   getCompareFiles,
   getRefInfos,
   getRepoInfo,
@@ -257,6 +258,35 @@ describe('pagination and repository info', () => {
     expect(missing.isRepo).toBe(false);
     expect(missing.headSha).toBeNull();
     expect(missing.branch).toBeNull();
+  });
+});
+
+describe('getCommitSizes', () => {
+  it('counts changed lines against the first parent, also for roots, merges and binary files', async () => {
+    const repo = initRepo();
+    write(repo, 'a.txt', 'one\ntwo\n');
+    const root = commit(repo, 'root');
+    git(repo, 'checkout', '-q', '-b', 'side');
+    write(repo, 'b.txt', '1\n2\n3\n');
+    write(repo, 'blob.bin', Buffer.from([0, 255, 0, 1]));
+    const side = commit(repo, 'side');
+    git(repo, 'checkout', '-q', 'main');
+    write(repo, 'a.txt', 'one\nchanged\n');
+    const change = commit(repo, 'change');
+    git(repo, 'merge', '-q', '--no-ff', '-m', 'merge', 'side');
+    const merge = git(repo, 'rev-parse', 'HEAD').trim();
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'empty');
+    const empty = git(repo, 'rev-parse', 'HEAD').trim();
+
+    expect(await getCommitSizes(repo, [empty, merge, change, side, root])).toEqual({
+      [root]: [2, 0],
+      [side]: [3, 0],
+      [change]: [1, 1],
+      [merge]: [3, 0],
+      [empty]: [0, 0],
+    });
+    expect(await getCommitSizes(repo, [])).toEqual({});
+    await expect(getCommitSizes(repo, ['--all'])).rejects.toThrow('Invalid commit identifier.');
   });
 });
 

@@ -8,6 +8,7 @@ export function useFindings(host: Host) {
   const [deepScanned, setDeepScanned] = useState(false);
   const [deepScanning, setDeepScanning] = useState(false);
   const [deepSkipped, setDeepSkipped] = useState<string[]>([]);
+  const [branchTips, setBranchTips] = useState<Record<string, string>>({});
 
   useHostMessages((message) => {
     if (message.type === 'init') {
@@ -19,6 +20,7 @@ export function useFindings(host: Host) {
       setSuppressed(new Set(message.suppressed));
       if (message.deepScanned !== undefined) setDeepScanned(message.deepScanned);
       if (message.deepSkipped !== undefined) setDeepSkipped(message.deepSkipped);
+      if (message.branchTips !== undefined) setBranchTips(message.branchTips);
       if (message.deepScanning !== undefined) setDeepScanning(message.deepScanning);
     }
   });
@@ -56,6 +58,7 @@ export function useFindings(host: Host) {
     deepScanned,
     deepScanning,
     deepSkipped,
+    branchTips,
     problemCount,
     runDeepScan,
     suppress,

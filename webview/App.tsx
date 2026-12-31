@@ -12,10 +12,14 @@ import { OperationBanner } from './components/OperationBanner';
 import { ShortcutHelp } from './components/ShortcutHelp';
 import { Splitter } from './components/Splitter';
 import { Message, SkeletonRows } from './components/States';
+import { SettingsPanel } from './components/SettingsPanel';
 import { StatusLine } from './components/StatusLine';
 import { Toast } from './components/Toast';
 import { Toolbar, type AuthorOption, type RefOption } from './components/Toolbar';
 import { reachableFrom, useCommitFilters } from './hooks/useCommitFilters';
+import { styleLayout, styleSpec } from './graphStyles';
+import { measureText } from './measure';
+import { useCommitSizes } from './hooks/useCommitSizes';
 import { useExport } from './hooks/useExport';
 import { useFindings } from './hooks/useFindings';
 import { useForecasts } from './hooks/useForecasts';
@@ -146,7 +150,6 @@ export function App() {
 
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 1 });
   const [canvasSize, setCanvasSize] = useState({ width: 900, height: 600 });
-  const [fitToken, setFitToken] = useState(0);
   const [latestToken, setLatestToken] = useState(0);
   useEffect(() => {
     if (repo.loads === 0) return;
@@ -156,6 +159,7 @@ export function App() {
     clearSelection();
   }, [repo.loads, clearSelection]);
 
+  const { graphStyle, showTags } = prefs;
   const buildLayout = useCallback(
     () =>
       buildGraphLayout(loadedCommits, {
@@ -167,29 +171,56 @@ export function App() {
     [loadedCommits, prefs.layoutMode, config?.showRemoteRefs, config?.dedupeTrackingRefs],
   );
   const networkVisible = prefs.view !== 'list';
-  const layout = useMemo(() => (networkVisible ? buildLayout() : null), [networkVisible, buildLayout]);
+  const plainLayout = useMemo(() => (networkVisible ? buildLayout() : null), [networkVisible, buildLayout]);
+  const layout = useMemo(
+    () => plainLayout && styleLayout(plainLayout, graphStyle, { showTags, measure: measureText }),
+    [plainLayout, graphStyle, showTags],
+  );
+  const [pendingExport, setPendingExport] = useState<'svg' | 'png' | null>(null);
+  const needsSizes = styleSpec(graphStyle).sizes === true;
+  const { sizes: commitSizes, complete: sizesComplete } = useCommitSizes(
+    host,
+    loadedCommits,
+    needsSizes && (networkVisible || pendingExport !== null),
+    // A full load can drop a request that is still running, so it starts over as well.
+    `${repo.currentRepo}\n${repo.loads}`,
+  );
   const exportNetwork = useExport(host, {
-    getLayout: () => layout ?? buildLayout(),
+    getLayout: () => layout ?? styleLayout(buildLayout(), graphStyle, { showTags, measure: measureText }),
     options: {
       dark: theme.isDark,
       palette: theme.palette,
-      showTags: prefs.showTags,
+      showTags,
       headSha,
       currentBranch,
       forecasts,
+      graphStyle,
+      sizes: commitSizes,
     },
     onError: (message) => showToast(message, 'error'),
   });
+  // The picture shows how big each commit is, so it waits until all of them are counted.
+  const mayExport = !needsSizes || sizesComplete;
+  useEffect(() => {
+    if (!pendingExport || !mayExport) return;
+    setPendingExport(null);
+    void exportNetwork(pendingExport);
+  }, [pendingExport, mayExport, exportNetwork]);
+  const startExport = (format: 'svg' | 'png') => {
+    if (!mayExport) showToast('Counting changed lines for the picture…');
+    setPendingExport(format);
+  };
 
   // ---------- details and health ----------
 
-  const [healthOpen, setHealthOpen] = useState(false);
+  /** Takes the place of the commit details while it is open. */
+  const [panel, setPanel] = useState<'health' | 'settings' | null>(null);
   const [focusToken, setFocusToken] = useState(0);
   const panesRef = useRef<HTMLDivElement>(null);
-  const sizes = usePaneSizes(prefs, patchPrefs, panesRef);
+  const sizes = usePaneSizes(prefs, patchPrefs, panesRef, panel !== null);
   const selectedCommit = selectedSha ? (bySha.get(selectedSha) ?? null) : null;
-  const detailsOpen = !healthOpen && Boolean(comparing || selectedCommit || (selection.workingSelected && working));
-  const dockOpen = healthOpen || detailsOpen;
+  const detailsOpen = !panel && Boolean(comparing || selectedCommit || (selection.workingSelected && working));
+  const dockOpen = panel !== null || detailsOpen;
 
   // Opening the dock shrinks the panes, which can push the selected commit out of view.
   const selectedRef = useRef(selectedSha);
@@ -205,7 +236,7 @@ export function App() {
 
   const closeDock = () => {
     const hadFocus = document.activeElement?.closest('.dock') !== null;
-    if (healthOpen) setHealthOpen(false);
+    if (panel) setPanel(null);
     else clearSelection();
     if (hadFocus) focusPane();
   };
@@ -213,7 +244,7 @@ export function App() {
   const { select, selectWorking, toggleCompare, compare } = selection;
   const selectCommit = useCallback(
     (sha: string, toggle: boolean) => {
-      setHealthOpen(false);
+      setPanel(null);
       if (toggle) {
         toggleCompare(sha);
         return;
@@ -226,17 +257,17 @@ export function App() {
   const openDetails = useCallback(
     (sha: string) => {
       if (selectedRef.current !== sha || comparing) selectCommit(sha, false);
-      setHealthOpen(false);
+      setPanel(null);
       setFocusToken((token) => token + 1);
     },
     [selectCommit, comparing],
   );
   const openWorking = useCallback(() => {
-    setHealthOpen(false);
+    setPanel(null);
     selectWorking();
   }, [selectWorking]);
   const openCompare = (a: string, b: string) => {
-    setHealthOpen(false);
+    setPanel(null);
     compare(a, b);
   };
 
@@ -251,7 +282,7 @@ export function App() {
       return;
     }
     select(target.sha);
-    if (!keepPanel) setHealthOpen(false);
+    if (!keepPanel) setPanel(null);
     if (rows.some((commit) => commit.sha === target.sha)) {
       revealCommit(target.sha);
     } else {
@@ -263,6 +294,20 @@ export function App() {
         },
       });
     }
+  };
+
+  /** Leaves only the commits that were made under the given `Name <email>` identities. */
+  const showIdentities = (identities: string[]) => {
+    const wanted = new Set(identities);
+    const keys = new Set(
+      knownCommits
+        .filter(({ identity, authorName, authorEmail }) =>
+          wanted.has(identity ?? (authorEmail ? `${authorName} <${authorEmail}>` : authorName)),
+        )
+        .map((commit) => commit.authorKey),
+    );
+    if (keys.size === 0) showToast('None of their commits are loaded');
+    else patchPrefs({ ...NO_FILTERS, onlyMatches: false, authors: [...keys] });
   };
 
   const showHead = () => {
@@ -442,8 +487,10 @@ export function App() {
           onViewportChange={setViewport}
           onSizeChange={setCanvasSize}
           highlightedAuthor={highlightedAuthor}
-          fitToken={fitToken}
           latestToken={latestToken}
+          graphStyle={graphStyle}
+          wheel={prefs.wheel}
+          sizes={commitSizes}
         />
       )}
       {prefs.showMinimap && loadedCommits.length > 0 && (
@@ -557,6 +604,7 @@ export function App() {
       children: childrenOf.get(sha) ?? [],
       subjectOf,
       isHead: sha === headSha,
+      dark: theme.isDark,
       onGoTo: goTo,
       onCopySha: (value) => copy(value, 'SHA'),
       onOpenIssue: web ? (value) => host.post({ type: 'openWeb', page: 'issue', value }) : null,
@@ -613,23 +661,13 @@ export function App() {
         view={prefs.view}
         onViewChange={(view) => patchPrefs({ view })}
         problemCount={findings.problemCount}
-        healthOpen={healthOpen}
-        onToggleHealth={() => setHealthOpen(!healthOpen)}
-        layoutMode={prefs.layoutMode}
-        onLayoutModeChange={setLayoutMode}
-        theme={themePreference}
-        onThemeChange={(next) => {
-          setThemePreference(next);
-          host.post({ type: 'setTheme', theme: next });
-        }}
-        showTags={prefs.showTags}
-        onShowTagsChange={(showTags) => patchPrefs({ showTags })}
-        showMinimap={prefs.showMinimap}
-        onShowMinimapChange={(showMinimap) => patchPrefs({ showMinimap })}
+        healthOpen={panel === 'health'}
+        onToggleHealth={() => setPanel(panel === 'health' ? null : 'health')}
+        settingsOpen={panel === 'settings'}
+        onToggleSettings={() => setPanel(panel === 'settings' ? null : 'settings')}
         onShowWorking={openWorking}
-        onFitNetwork={networkVisible ? () => setFitToken((token) => token + 1) : null}
-        onExportSvg={() => void exportNetwork('svg')}
-        onExportPng={() => void exportNetwork('png')}
+        onExportSvg={() => startExport('svg')}
+        onExportPng={() => startExport('png')}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
         onShowShortcuts={() => setHelpOpen(true)}
@@ -650,7 +688,28 @@ export function App() {
         {dockOpen && <Splitter {...sizes.details} />}
         {dockOpen && (
           <div className="dock-slot" style={sizes.dockStyle}>
-            {healthOpen ? (
+            {panel === 'settings' ? (
+              <DockPanel title="Settings" focusToken={focusToken} onClose={closeDock}>
+                <SettingsPanel
+                  wheel={prefs.wheel}
+                  onWheelChange={(wheel) => patchPrefs({ wheel })}
+                  layoutMode={prefs.layoutMode}
+                  onLayoutModeChange={setLayoutMode}
+                  graphStyle={graphStyle}
+                  onGraphStyleChange={(style) => patchPrefs({ graphStyle: style })}
+                  dark={theme.isDark}
+                  theme={themePreference}
+                  onThemeChange={(next) => {
+                    setThemePreference(next);
+                    host.post({ type: 'setTheme', theme: next });
+                  }}
+                  showTags={prefs.showTags}
+                  onShowTagsChange={(showTags) => patchPrefs({ showTags })}
+                  showMinimap={prefs.showMinimap}
+                  onShowMinimapChange={(showMinimap) => patchPrefs({ showMinimap })}
+                />
+              </DockPanel>
+            ) : panel === 'health' ? (
               <DockPanel title="Repository health" focusToken={focusToken} onClose={closeDock}>
                 <FindingsPanel
                   findings={findings.findings}
@@ -659,7 +718,10 @@ export function App() {
                   deepScanning={findings.deepScanning}
                   deepSkipped={findings.deepSkipped}
                   onRunDeepScan={findings.runDeepScan}
+                  branchTips={findings.branchTips}
                   onFocusSha={(sha) => goTo(sha, true)}
+                  onOpenFile={(file) => host.post({ type: 'openFound', ...file })}
+                  onShowIdentities={showIdentities}
                   onCleanup={() => act({ kind: 'cleanupBranches' })}
                   cleanupDisabled={busyReason(working)}
                   onSuppress={findings.suppress}

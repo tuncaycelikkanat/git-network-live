@@ -4,6 +4,7 @@ import {
   analyzeSnapshot,
   buildHealthReport,
   detectProfile,
+  findCleanupCandidates,
   meetsSeverity,
   paginateFindings,
   sanitizeUntrusted,
@@ -84,7 +85,7 @@ describe('findings rules', () => {
     const { findings } = analyzeSnapshot(snapshot({ commits: [parent, rebased, slight, skewed], totalCommits: 4 }));
     const skew = findings.filter((f) => f.rule === 'clock-skew');
     expect(skew).toHaveLength(1);
-    expect(skew[0]).toMatchObject({ sev: 'warn', conf: 'certain' });
+    expect(skew[0]).toMatchObject({ sev: 'info', conf: 'certain' });
   });
 
   it('detects empty-commit when tree equals single parent tree and skips normal changes', () => {
@@ -259,6 +260,75 @@ describe('findings rules', () => {
     expect(findings.filter((f) => f.rule === 'merged-not-deleted')[0].untrusted.branch).toBe('feat/merged');
     expect(findings.filter((f) => f.rule === 'content-integrated')).toHaveLength(1);
     expect(findings.filter((f) => f.rule === 'content-integrated')[0].untrusted.branch).toBe('feat/squashed');
+  });
+
+  it('never offers long-lived branches for deletion', () => {
+    const base = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const tip = commit({ sha: 'b'.repeat(40), parents: [base.sha], tree: '2'.repeat(40) });
+    const names = ['staging', 'production', 'dev', 'trunk', 'gh-pages', 'support/1.x', 'release/2', 'v1.x', '2.4', 'x'];
+    const snap = snapshot({
+      commits: [base, tip],
+      refs: [
+        { name: 'main', kind: 'local', sha: tip.sha, committerDate: BASE_TIME },
+        ...names.map((name) => ({ name, kind: 'local' as const, sha: base.sha, committerDate: BASE_TIME })),
+      ],
+    });
+    expect(findCleanupCandidates(snap).map((item) => item.name)).toEqual(['x']);
+  });
+
+  it('finds branches that were merged into develop only', () => {
+    const base = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const work = commit({ sha: 'b'.repeat(40), parents: [base.sha], tree: '2'.repeat(40) });
+    const merge = commit({ sha: 'c'.repeat(40), parents: [base.sha, work.sha], tree: '2'.repeat(40) });
+    const snap = snapshot({
+      commits: [base, work, merge],
+      refs: [
+        { name: 'main', kind: 'local', sha: base.sha, committerDate: BASE_TIME },
+        { name: 'develop', kind: 'local', sha: merge.sha, committerDate: BASE_TIME },
+        { name: 'feat/x', kind: 'local', sha: work.sha, committerDate: BASE_TIME, ahead: 1, behind: 0 },
+      ],
+    });
+    expect(findCleanupCandidates(snap)).toEqual([{ name: 'feat/x', sha: work.sha, reason: 'merged' }]);
+    const [finding] = analyzeSnapshot(snap).findings.filter((f) => f.rule === 'merged-not-deleted');
+    expect(finding.summary).toBe('Local branch is already merged into main or develop');
+    expect(finding.evidence[0].fact).toBe('ancestor_of_develop');
+  });
+
+  it('tells a merge that dropped changes from one that had none', () => {
+    const base = commit({ sha: 'a'.repeat(40), tree: '1'.repeat(40) });
+    const work = commit({ sha: 'b'.repeat(40), parents: [base.sha], tree: '2'.repeat(40) });
+    const dropped = commit({ sha: 'c'.repeat(40), parents: [base.sha, work.sha], tree: '1'.repeat(40) });
+    const backMerge = commit({ sha: 'd'.repeat(40), parents: [work.sha, base.sha], tree: '2'.repeat(40) });
+    const { findings } = analyzeSnapshot(snapshot({ commits: [base, work, dropped, backMerge] }));
+    const severities = findings.filter((f) => f.rule === 'noop-merge').map((f) => [f.untrusted.commit, f.sev]);
+    expect(severities).toEqual([
+      ['cccccccc', 'warn'],
+      ['dddddddd', 'info'],
+    ]);
+  });
+
+  it('reports a commit from the future once, and not its child', () => {
+    const base = commit({ sha: 'a'.repeat(40), committerDate: BASE_TIME });
+    const future = commit({ sha: 'b'.repeat(40), parents: [base.sha], committerDate: BASE_TIME + 400 * 86_400_000 });
+    const child = commit({ sha: 'c'.repeat(40), parents: [future.sha], committerDate: BASE_TIME });
+    const { findings } = analyzeSnapshot(snapshot({ commits: [base, future, child], nowMs: BASE_TIME }));
+    const skew = findings.filter((f) => f.rule === 'clock-skew');
+    expect(skew.map((f) => f.summary)).toEqual(['Commit is dated 400 days in the future']);
+  });
+
+  it('does not join people over shared addresses or placeholder names, and reads every script', () => {
+    const joined = (...people: Array<[string, string]>) =>
+      analyzeSnapshot(
+        snapshot({
+          commits: people.map(([authorName, authorEmail], i) =>
+            commit({ sha: String(i + 1).repeat(40), authorName, authorEmail }),
+          ),
+        }),
+      ).findings.filter((f) => f.rule === 'identity-split').length;
+    expect(joined(['Ada Moreno', 'noreply@github.com'], ['Zoe Park', 'noreply@github.com'])).toBe(0);
+    expect(joined(['root', 'root@web1'], ['root', 'root@db7'])).toBe(0);
+    expect(joined(['Иван Петров', 'ivan@a.example'], ['Иван Петров', 'ivan@b.example'])).toBe(1);
+    expect(joined(['李小龍', 'li@a.example'], ['李小龍', 'li@b.example'])).toBe(1);
   });
 
   it('groups many merged branches into one finding with a stable id', () => {

@@ -22,12 +22,12 @@
   position: absolute;
   left: 0;
   right: 0;
-  height: 22px;
+  height: 26px;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 0 12px 0 var(--cl-gutter);
-  line-height: 22px;
+  line-height: 26px;
   white-space: nowrap;
   cursor: default;
   user-select: none;
@@ -101,7 +101,39 @@
 }
 
 .cl-author {
-  width: 116px;
+  width: 136px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cl-author > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.avatar {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--author);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--author) 14%, var(--bg));
+  color: var(--fg-strong);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.avatar.is-large {
+  width: 32px;
+  height: 32px;
+  border-width: 2px;
+  font-size: 12px;
 }
 
 .cl-date {
@@ -222,8 +254,8 @@ body[data-theme='high-contrast'] .cl-row.is-hovered {
   position: absolute;
   left: 0;
   right: 0;
-  height: 22px;
-  line-height: 22px;
+  height: 26px;
+  line-height: 26px;
   text-align: center;
   color: var(--cl-dim);
 }
@@ -246,18 +278,18 @@ body[data-theme='high-contrast'] .cl-row.is-hovered {
   flex: 0 1 auto;
   min-width: 44px;
   max-width: 220px;
-  height: 16px;
+  height: 18px;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--fg) 45%, var(--bg));
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--fg);
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--rail, var(--muted)) 60%, var(--bg));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--rail, var(--muted)) 16%, var(--bg));
+  color: var(--fg-strong);
   font-size: var(--text-sm);
   font-weight: 400;
-  line-height: 14px;
+  line-height: 16px;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -284,6 +316,8 @@ body[data-theme='high-contrast'] .cl-row.is-hovered {
 .ref-chip.ref-remote,
 .ref-chip.ref-stash {
   border-style: dashed;
+  background: var(--bg);
+  color: var(--fg);
 }
 
 .ref-chip.ref-tag {

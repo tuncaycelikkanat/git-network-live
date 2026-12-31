@@ -3,7 +3,8 @@
   --panel: var(--vscode-sideBar-background, #161b22);
   --panel-2: var(--vscode-list-hoverBackground, #1c2129);
   --fg: var(--vscode-foreground, #c9d1d9);
-  --fg-strong: var(--vscode-editor-foreground, #f0f6fc);
+  /* Mixed, since many themes give the editor a text color that is weaker than the one of the interface. */
+  --fg-strong: color-mix(in srgb, var(--fg) 45%, #ffffff);
   --muted: var(--vscode-descriptionForeground, #8b949e);
   --border: var(--vscode-panel-border, #30363d);
   --border-subtle: color-mix(in srgb, var(--border) 55%, transparent);
@@ -15,7 +16,8 @@
   --yellow: #d29922;
   --purple: #bc8cff;
 
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+  --shadow-soft: 0 1px 4px rgba(0, 0, 0, 0.24);
 
   --font-sans: var(--vscode-font-family, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
   --font-mono: var(--vscode-editor-font-family, ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace);
@@ -38,17 +40,20 @@
 
 /* Used when the graph follows a light VS Code theme; the built-in themes set their own. */
 body.theme-light {
+  --fg-strong: color-mix(in srgb, var(--fg) 45%, #000000);
   --accent-fg: #ffffff;
   --green: #1b6e2c;
   --red: #b3261e;
   --yellow: #8a5a00;
   --purple: #6b3fa0;
-  --shadow: 0 4px 16px rgba(31, 35, 40, 0.14);
+  --shadow: 0 8px 28px rgba(31, 35, 40, 0.16);
+  --shadow-soft: 0 1px 4px rgba(31, 35, 40, 0.1);
 }
 
 body[data-theme='high-contrast'] {
   --border-subtle: var(--border);
   --shadow: 0 0 0 1px var(--border);
+  --shadow-soft: none;
 }
 
 * {
@@ -123,9 +128,9 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 7px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -154,8 +159,7 @@ button {
 }
 
 .btn.active,
-.icon-button.active,
-.view-switch button.active {
+.icon-button.active {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent);
   color: var(--fg-strong);
@@ -166,7 +170,8 @@ button {
 }
 
 .btn.icon-only {
-  width: 26px;
+  position: relative;
+  width: 28px;
   padding: 0;
 }
 
@@ -238,10 +243,6 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.count-badge.warn {
-  background: var(--yellow);
-}
-
 kbd {
   padding: 0 4px;
   border: 1px solid var(--border);
@@ -266,16 +267,18 @@ kbd {
   position: relative;
   z-index: var(--z-toolbar);
   flex: none;
-  display: flex;
+  display: grid;
+  /* The search field stays in the middle, whatever the length of the branch name. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(240px, 620px) minmax(max-content, 1fr);
   align-items: center;
-  gap: 4px 8px;
-  padding: 5px 8px;
+  gap: 6px 14px;
+  height: 42px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
 
 .toolbar-repo,
-.toolbar-find,
 .toolbar-actions,
 .button-group {
   display: flex;
@@ -284,18 +287,19 @@ kbd {
   min-width: 0;
 }
 
-.toolbar-repo {
-  flex: 0 1 auto;
-}
-
-.toolbar-find {
-  flex: 1 1 320px;
-  gap: 4px;
-}
-
 .toolbar-actions {
+  justify-content: flex-end;
+}
+
+.toolbar-repo .button-group {
   flex: none;
-  gap: 4px;
+  margin-left: 6px;
+  padding-left: 7px;
+  border-left: 1px solid var(--border);
+}
+
+.toolbar .toolbar .view-switch {
+  margin-right: 8px;
 }
 
 .btn-text {
@@ -308,7 +312,7 @@ kbd {
 .branch-status {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 220px;
+  max-width: 200px;
 }
 
 .branch-status {
@@ -316,24 +320,59 @@ kbd {
   font-weight: 600;
 }
 
+.has-count {
+  color: var(--accent);
+}
+
 .sync-count {
-  display: inline-flex;
-  align-items: center;
-  font-weight: 400;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
+/* Sits on the corner, so the button keeps its size when problems appear. */
+.corner-badge {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: var(--radius-pill);
+  background: var(--yellow);
+  color: var(--accent-fg);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+}
+
 .search-box {
-  flex: 1 1 160px;
   min-width: 0;
-  max-width: 460px;
-  height: 24px;
+  width: 100%;
+  height: 30px;
   display: flex;
   align-items: center;
-  padding: 0 1px 0 6px;
+  padding: 0 3px 0 9px;
   border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--vscode-input-background, var(--bg));
+}
+
+.search-filters {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 4px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.search-filters .btn {
+  height: 22px;
+  padding: 0 6px;
+}
+
+.search-filters .btn:not(.active, .open, :hover) {
+  color: var(--muted);
 }
 
 body:not([data-theme='auto']) .search-box {
@@ -382,29 +421,181 @@ body:not([data-theme='auto']) .search-box {
   white-space: nowrap;
 }
 
-.view-switch {
+/* ---------- segmented choice ---------- */
+
+.segmented {
   flex: none;
   display: inline-flex;
-  margin-left: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--fg) 9%, var(--panel));
 }
 
-.view-switch button {
+.segmented button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
+  min-width: 28px;
   height: 22px;
-  padding: 0;
+  padding: 0 7px;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: transparent;
+  color: var(--muted);
+  font-size: var(--text-md);
   cursor: pointer;
 }
 
-.view-switch button:hover:not(.active) {
-  background: var(--panel-2);
+.segmented button:hover {
+  color: var(--fg-strong);
+}
+
+.segmented button[aria-checked='true'],
+.segmented button[aria-pressed='true'] {
+  background: var(--bg);
+  box-shadow: var(--shadow-soft);
+  color: var(--fg-strong);
+}
+
+body[data-theme='high-contrast'] .segmented button:is([aria-checked='true'], [aria-pressed='true']) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* ---------- settings ---------- */
+
+.settings section + section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings h3 {
+  margin: 0 0 8px;
+  color: var(--fg-strong);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.settings h4 {
+  margin: 10px 0 6px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: var(--text-md);
+  text-align: left;
+}
+
+button.setting-row {
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.setting-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-label small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.switch {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--fg) 45%, var(--panel));
+  transition: background 0.12s;
+}
+
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  transition: transform 0.12s;
+}
+
+[aria-checked='true'] > .switch {
+  background: var(--accent);
+}
+
+[aria-checked='true'] > .switch::after {
+  transform: translateX(14px);
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 10px 8px;
+}
+
+.card-grid button {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.card-grid svg {
+  display: block;
+}
+
+.card-grid button > svg {
+  width: 100%;
+  margin-bottom: 4px;
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.card-grid button > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-grid .style-preview {
+  height: 54px;
+  padding: 4px;
+  background: var(--bg);
+}
+
+.card-grid button:hover > svg {
+  box-shadow: 0 0 0 1px var(--muted);
+}
+
+.card-grid button[aria-checked='true'] {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+
+.card-grid button[aria-checked='true'] > svg {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* ---------- popovers and menus ---------- */
@@ -423,15 +614,15 @@ body:not([data-theme='auto']) .search-box {
 .popover,
 .context-menu {
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   background: var(--panel);
   box-shadow: var(--shadow);
-  padding: 4px;
+  padding: 5px;
 }
 
 .popover {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   left: 0;
   z-index: var(--z-popover);
   min-width: 200px;
@@ -497,8 +688,8 @@ body:not([data-theme='auto']) .search-box {
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 22px;
-  padding: 2px 8px 2px 4px;
+  min-height: 26px;
+  padding: 2px 8px 2px 5px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -598,8 +789,8 @@ body:not([data-theme='auto']) .search-box {
   align-items: center;
   gap: 16px;
   width: 100%;
-  min-height: 22px;
-  padding: 2px 8px;
+  min-height: 26px;
+  padding: 2px 9px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -677,7 +868,7 @@ body:not([data-theme='auto']) .search-box {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0 16px;
-  padding: 2px 10px;
+  padding: 3px 12px;
   border-top: 1px solid var(--border);
   background: var(--panel);
   color: var(--muted);
@@ -785,14 +976,15 @@ body:not([data-theme='auto']) .search-box {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 6px 3px 12px;
+  min-height: 38px;
+  padding: 0 8px 0 14px;
 }
 
 .dock-head h2 {
   flex: 1;
   margin: 0;
   color: var(--fg-strong);
-  font-size: var(--text-md);
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -800,14 +992,27 @@ body:not([data-theme='auto']) .search-box {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 2px 12px 12px;
+  padding: 2px 14px 16px;
   container-type: inline-size;
 }
 
-.details-subject {
-  margin: 2px 0 6px;
+.details-author {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.details-author strong {
   color: var(--fg-strong);
-  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+.details-subject {
+  margin: 2px 0 10px;
+  color: var(--fg-strong);
+  font-size: 15px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -823,8 +1028,8 @@ body:not([data-theme='auto']) .search-box {
 .details-meta {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 3px 10px;
-  margin: 0 0 8px;
+  gap: 6px 12px;
+  margin: 0 0 12px;
 }
 
 .details-meta dt {
@@ -901,7 +1106,7 @@ body:not([data-theme='auto']) .search-box {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 24px;
+  min-height: 34px;
   margin-top: 6px;
   border-top: 1px solid var(--border-subtle);
 }
@@ -958,7 +1163,7 @@ body:not([data-theme='auto']) .search-box {
   position: relative;
   display: flex;
   align-items: center;
-  height: 22px;
+  height: 26px;
   border-radius: var(--radius-sm);
 }
 
@@ -1116,6 +1321,61 @@ body:not([data-theme='auto']) .search-box {
   overflow-wrap: anywhere;
 }
 
+.finding-note {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.finding-targets {
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 22px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+}
+
+.finding-target > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.finding-target > span {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.finding-target > b {
+  flex: none;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+button.finding-target {
+  cursor: pointer;
+}
+
+button.finding-target:hover {
+  background: var(--panel-2);
+}
+
 .finding-fix {
   margin-top: 2px;
   color: var(--muted);
@@ -1170,7 +1430,7 @@ body:not([data-theme='auto']) .search-box {
 }
 
 .skeleton-row {
-  height: 22px;
+  height: 26px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1340,45 +1600,59 @@ body:not([data-theme='auto']) .search-box {
 
 /* ---------- narrow windows ---------- */
 
-@media (max-width: 1240px) {
-  .toolbar-actions .wide-label {
+@media (max-width: 1180px) {
+  .toolbar-repo .wide-label {
     display: none;
   }
 }
 
 @media (max-width: 1040px) {
-  .toolbar-find .wide-label {
+  .search-filters .wide-label {
     display: none;
   }
 }
 
-@media (max-width: 820px) {
+/* Too narrow for one row: the search field moves below the two groups. */
+@media (max-width: 1040px) {
   .toolbar {
-    flex-wrap: wrap;
-  }
-
-  .toolbar-repo {
-    flex: 1 1 0;
-  }
-
-  .toolbar-find {
-    order: 1;
-    flex: 1 1 100%;
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding: 6px 8px;
   }
 
   .search-box {
-    max-width: none;
+    grid-row: 2;
+    grid-column: 1 / -1;
   }
 }
 
 @media (max-width: 560px) {
-  .toolbar {
-    padding: 5px 6px;
+  .toolbar .view-switch {
+    margin-right: 2px;
   }
 
   /* The branch matters more here than the repository, which keeps its icon and tooltip. */
   .repo-button .btn-text {
     display: none;
+  }
+}
+
+/* As narrow as a side bar: the views get a row of their own. */
+@media (max-width: 420px) {
+  .toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .search-box {
+    grid-row: 3;
+  }
+
+  .toolbar-repo .button-group {
+    margin-left: auto;
+  }
+
+  .toolbar .view-switch {
+    margin-right: auto;
   }
 }
 

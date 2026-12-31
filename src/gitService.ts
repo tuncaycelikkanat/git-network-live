@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'path';
 import { assertRev, assertSha } from './gitNames';
 import { GitError, runGit, type GitRunOptions } from './gitRunner';
-import type { FileChange } from './types';
+import type { FileChange, LineCounts } from './types';
 
 export interface RawCommit {
   sha: string;
@@ -610,6 +610,41 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
 
+/** Added and deleted lines per commit, against its first parent. */
+export async function getCommitSizes(
+  repoPath: string,
+  shas: string[],
+  signal?: AbortSignal,
+): Promise<Record<string, LineCounts>> {
+  shas.forEach(assertSha);
+  if (shas.length === 0) return {};
+  // Not worth a download: in a partial clone this fails and the graph draws every commit alike.
+  const output = await execGit(
+    repoPath,
+    [
+      'log',
+      '--no-walk=unsorted',
+      '-m',
+      '--first-parent',
+      '--root',
+      '--shortstat',
+      ...DIFF_SAFE_FLAGS,
+      '--format=%x00%H',
+      ...shas,
+      '--',
+    ],
+    { signal, timeout: 60_000 },
+  );
+  const sizes: Record<string, LineCounts> = {};
+  for (const block of output.split('\0')) {
+    const sha = block.slice(0, block.search(/\s|$/));
+    if (!SHA_RE.test(sha)) continue;
+    const count = (pattern: RegExp) => Number(pattern.exec(block)?.[1] ?? 0);
+    sizes[sha] = [count(/(\d+) insertions?\(\+\)/), count(/(\d+) deletions?\(-\)/)];
+  }
+  return sizes;
+}
+
 export async function getCompareFiles(repoPath: string, a: string, b: string): Promise<FileChange[]> {
   assertSha(a);
   assertSha(b);
@@ -640,6 +675,13 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
     ]),
   ]);
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
+}
+
+/** All file names of a revision. */
+export async function listFiles(repoPath: string, revision: string): Promise<string[]> {
+  if (!SHA_RE.test(revision)) return [];
+  const args = ['ls-tree', '-r', '-z', '--name-only', '--full-tree', '--end-of-options', revision];
+  return (await execGit(repoPath, args)).split('\0').filter(Boolean);
 }
 
 export async function showFileContent(repoPath: string, revision: string, path: string): Promise<string> {

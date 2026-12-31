@@ -20,11 +20,13 @@ It runs on your machine with your own Git. No account, no telemetry, and nothing
 
 **Clean up old branches.** Pick from merged, squash-merged and gone branches in one list. Branches that are not merged start unticked.
 
+**Pick a look.** The settings button in the toolbar opens a panel with every theme and graph style, and lets you choose whether the mouse wheel moves the graph or zooms. The network can be drawn as a classic graph, a river of flowing branches, metro map, circuit board or message cards, or with hearts, cats or bunnies. Try the Strawberry Milk or Cherry Night theme with them.
+
 **Search everything.** Search by message, author, branch, tag or SHA across the whole history, not only the commits on screen.
 
 **Compare.** Mark two commits to see the files that differ, and open any of them in VS Code's diff editor.
 
-**Check repository health.** Find stale branches, one person with several identities, files that look like secrets, large files and more. Slower checks run only when you ask for a deep scan.
+**Check repository health.** Find stale branches, one person with several identities, files that look like secrets, even in old commits, keys inside files, open branches that conflict with each other, merges that silently lost someone's changes, large files and more. Slower checks run only when you ask for a deep scan.
 
 ## Before something is lost
 
@@ -53,7 +55,7 @@ Press `?` in the graph for all keyboard shortcuts. The most useful ones:
 - `gitNetworkLive.showRemoteRefs` (default `true`)
 - `gitNetworkLive.dedupeTrackingRefs` (default `true`)
 - `gitNetworkLive.autoOpen` (default `false`)
-- `gitNetworkLive.theme` (default `"auto"`, 10 themes)
+- `gitNetworkLive.theme` (default `"auto"`, 7 themes)
 - `gitNetworkLive.authorColors` (default `{}`)
 - `gitNetworkLive.authorAliases` (default `{}`)
 
@@ -103,4 +105,7 @@ npm run test:e2e
 
 ## License
 
-MIT License
+Git Network Live is dual-licensed:
+
+- **Open Source:** Free for community and open-source use under the [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE).
+- **Commercial License:** Available for organizations that wish to embed, redistribute, or integrate Git Network Live into proprietary or closed-source commercial systems without GPLv3 copyleft obligations. For commercial licensing inquiries, contact the author via [GitHub](https://github.com/tuncaycelikkanat).

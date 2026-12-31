@@ -11,6 +11,8 @@ import {
 } from './useViewPrefs';
 
 const DOCK_RIGHT_FROM = 900;
+/** What a narrow window leaves of the graph beside a panel that always opens at the side. */
+const GRAPH_MIN_WIDTH = 120;
 /** Space the graph keeps next to the details panel. */
 const PANES_MIN_WIDTH = 360;
 const PANES_MIN_HEIGHT = 160;
@@ -21,6 +23,8 @@ export function usePaneSizes(
   prefs: ViewPrefs,
   patch: (change: Partial<ViewPrefs>) => void,
   panes: RefObject<HTMLElement>,
+  /** Open at the side even in a narrow window. */
+  atSide = false,
 ) {
   const [view, setView] = useState({ width: window.innerWidth, height: window.innerHeight });
   useEffect(() => {
@@ -37,10 +41,11 @@ export function usePaneSizes(
     patch(change);
   };
 
-  const dock: 'right' | 'bottom' = view.width >= DOCK_RIGHT_FROM ? 'right' : 'bottom';
-  const maxWidth = Math.max(DETAILS_MIN_WIDTH, view.width - PANES_MIN_WIDTH);
+  const dock: 'right' | 'bottom' = atSide || view.width >= DOCK_RIGHT_FROM ? 'right' : 'bottom';
+  const minWidth = Math.min(DETAILS_MIN_WIDTH, Math.max(0, view.width - GRAPH_MIN_WIDTH));
+  const maxWidth = Math.max(minWidth, view.width - PANES_MIN_WIDTH);
   const maxHeight = Math.max(DETAILS_MIN_HEIGHT, view.height - PANES_MIN_HEIGHT - 100);
-  const width = (value: number) => clamp(value, DETAILS_MIN_WIDTH, maxWidth);
+  const width = (value: number) => clamp(value, minWidth, maxWidth);
   const height = (value: number) => clamp(value, DETAILS_MIN_HEIGHT, maxHeight);
 
   return {

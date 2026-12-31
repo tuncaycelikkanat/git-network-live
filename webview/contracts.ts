@@ -1,6 +1,7 @@
 /** Props shared by the panes that App composes. Selection, search and compare state live in App. */
 import type { GraphLayout } from '../src/graphLayout';
-import type { BranchForecast, Commit, RefTarget, Viewport, WorkingState } from '../src/types';
+import type { BranchForecast, Commit, LineCounts, RefTarget, Viewport, WorkingState } from '../src/types';
+import type { GraphStyleId } from './graphStyles';
 import type { GraphPalette } from './theme';
 
 export type ViewMode = 'list' | 'split' | 'network';
@@ -63,7 +64,11 @@ export interface NetworkCanvasProps extends PaneProps {
   onSizeChange: (size: { width: number; height: number }) => void;
   highlightedAuthor: string | null;
   /** Bump to fit the graph to the pane. */
-  fitToken: number;
   /** Bump to jump to the newest commit. */
   latestToken: number;
+  graphStyle?: GraphStyleId;
+  /** Whether the plain wheel moves the graph or zooms at the pointer. */
+  wheel?: 'move' | 'zoom';
+  /** Changed lines per commit, once the host has counted them. */
+  sizes?: Record<string, LineCounts> | null;
 }

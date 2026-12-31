@@ -9,7 +9,6 @@ import {
   commitOnNextRail,
   commitsBetween,
   commitsByColumn,
-  estimateTextWidth,
   fitText,
   fitViewport,
   formatDay,
@@ -17,10 +16,10 @@ import {
   latestViewport,
   nodeRadius,
   OVERVIEW_ZOOM,
+  lineWeight,
   placeRailNames,
   placeRefLabels,
   subjectRoom,
-  verticalScale,
   type AxisTick,
   type GraphLayout,
   type LayoutNode,
@@ -28,10 +27,32 @@ import {
   type RefChip,
   type RefLabel,
 } from '../src/graphLayout';
-import type { BranchForecast, Commit, Viewport } from '../src/types';
+import type { BranchForecast, Commit, LineCounts, Viewport } from '../src/types';
 import type { NetworkCanvasProps } from './contracts';
 import { MinusIcon, PlusIcon } from './components/Icons';
-import { clamp, formatDate, initials, shortSha } from './utils';
+import {
+  arrowHeads,
+  backdrop,
+  DEFAULT_GRAPH_STYLE,
+  distantStreams,
+  edgePainter,
+  labelClass,
+  nodeArt,
+  nodeOutline,
+  PAGE_INK,
+  namesBelow,
+  placeUprightLabels,
+  styleSpec,
+  UPRIGHT_WIDTH,
+  usesUprightLabels,
+  type EdgePaint,
+  type Outline,
+  type StyleScene,
+  type UprightLabel,
+} from './graphStyles';
+import { clamp, formatDate, shortSha } from './utils';
+import { MarkView } from './components/MarkView';
+import { measureMono, measureText } from './measure';
 import './canvas.css';
 
 /** The scene is drawn this far past every edge, and redrawn once a pan has used up half of it. */
@@ -41,25 +62,6 @@ const DRAG_THRESHOLD = 4;
 const SUBJECT_ZOOM = 1.6;
 
 type Size = { width: number; height: number };
-
-const textWidths = new Map<string, number>();
-let textContext: CanvasRenderingContext2D | null | undefined;
-
-function measureText(text: string): number {
-  if (textContext === undefined) {
-    textContext =
-      typeof CanvasRenderingContext2D === 'undefined' ? null : document.createElement('canvas').getContext('2d');
-    if (textContext) textContext.font = `11px ${getComputedStyle(document.body).fontFamily}`;
-  }
-  if (!textContext) return estimateTextWidth(text);
-  let width = textWidths.get(text);
-  if (width === undefined) {
-    width = textContext.measureText(text).width;
-    if (textWidths.size > 20_000) textWidths.clear();
-    textWidths.set(text, width);
-  }
-  return width;
-}
 
 const nodeLabels = new WeakMap<LayoutNode, string>();
 
@@ -77,13 +79,22 @@ const conflictTitle = (files: string[]) =>
     files.length > 12 ? `\nand ${files.length - 12} more` : ''
   }`;
 
+/** The nearest whole pixel of the screen, which is not a whole CSS pixel on scaled displays. */
+const snap = (value: number) => {
+  const ratio = window.devicePixelRatio || 1;
+  return Math.round(value * ratio) / ratio;
+};
+
 const same = (a: Viewport, b: Viewport) => a.x === b.x && a.y === b.y && a.k === b.k;
 
 /* ---------- edges ---------- */
 
 interface EdgeLayerProps {
-  layout: GraphLayout;
-  dark: boolean;
+  scene: StyleScene;
+  /** Thick lines get thinner when zoomed out. */
+  weight: number;
+  /** Width of a commit in the overview. */
+  dotSize: number;
   isDim: ((node: LayoutNode) => boolean) | null;
   /** During a search every line steps back, so that the matching commits stand out. */
   dimAll: boolean;
@@ -98,8 +109,9 @@ interface EdgeLayerProps {
 
 /** One path per color keeps the element count independent of the number of commits. */
 const EdgeLayer = memo(function EdgeLayer({
-  layout,
-  dark,
+  scene,
+  weight,
+  dotSize,
   isDim,
   dimAll,
   overview,
@@ -109,14 +121,16 @@ const EdgeLayer = memo(function EdgeLayer({
   minY,
   maxY,
 }: EdgeLayerProps) {
+  const { layout, dark } = scene;
   const paths = useMemo(() => {
-    const groups = new Map<string, { color: string; className: string; d: string[] }>();
-    const add = (className: string, color: string, d: string) => {
-      const key = `${className}${color}`;
+    const groups = new Map<string, { key: string; color: string; className: string; paint?: EdgePaint; d: string[] }>();
+    const add = (className: string, color: string, d: string, paint?: EdgePaint) => {
+      const key = `${className}${color}${paint ? `/${paint.width}/${paint.opacity ?? ''}` : ''}`;
       const group = groups.get(key);
       if (group) group.d.push(d);
-      else groups.set(key, { color, className, d: [d] });
+      else groups.set(key, { key, color, className, paint, d: [d] });
     };
+    const paintOf = edgePainter(scene);
     for (const edge of layout.edges) {
       const from = layout.nodes.get(edge.from);
       const to = layout.nodes.get(edge.to);
@@ -127,13 +141,17 @@ const EdgeLayer = memo(function EdgeLayer({
       const dim = dimAll || (isDim !== null && isDim(from) && isDim(to));
       const crossing = edge.kind !== 'straight';
       const className = `${crossing ? (faint ? 'is-faint' : 'is-crossing') : ''}${dim ? ' is-dim' : ''}`;
-      add(className, dark ? edge.color : edge.colorLight, edge.path);
+      // From far away every style is the same thin line.
+      const paint = overview && !(scene.id === 'river' && !paintOf(edge)) ? undefined : paintOf(edge);
+      if (paint !== null) add(className, paint?.color ?? (dark ? edge.color : edge.colorLight), edge.path, paint);
     }
     for (const stub of layout.stubs) {
       if (stub.x < minX || stub.x - 30 > maxX) continue;
       add('is-stub', dark ? stub.color : stub.colorLight, `M ${stub.x} ${stub.y} h -30`);
     }
     if (overview) {
+      for (const { color, d, nodes } of distantStreams(scene))
+        add(dimAll || (isDim !== null && nodes.every(isDim)) ? ' is-dim' : '', color, d);
       for (const node of layout.nodes.values()) {
         const dim = isDim !== null && isDim(node);
         add(`is-dots${dim ? ' is-dim' : ''}`, dark ? node.railColor : node.railColorLight, `M${node.x} ${node.y}h0`);
@@ -145,12 +163,26 @@ const EdgeLayer = memo(function EdgeLayer({
     return Array.from(groups.values(), (group) => ({ ...group, d: group.d.join('') })).sort(
       (a, b) => depth(a.className) - depth(b.className) || Number(b.d.length) - Number(a.d.length),
     );
-  }, [layout, dark, isDim, dimAll, overview, faint, minX, maxX, minY, maxY]);
+  }, [scene, isDim, dimAll, overview, faint, minX, maxX, minY, maxY]);
 
   return (
     <>
       {paths.map((path) => (
-        <path key={`${path.className}${path.color}`} className={path.className} stroke={path.color} d={path.d} />
+        <path
+          key={path.key}
+          className={path.className}
+          stroke={path.color}
+          d={path.d}
+          style={
+            path.className.startsWith('is-dots')
+              ? { strokeWidth: dotSize }
+              : path.paint && {
+                  strokeWidth: path.paint.width > 3 ? path.paint.width * weight : path.paint.width,
+                  strokeLinecap: path.paint.round ? 'round' : undefined,
+                  opacity: path.className.includes('is-dim') ? undefined : path.paint.opacity,
+                }
+          }
+        />
       ))}
     </>
   );
@@ -163,7 +195,8 @@ interface NodeProps {
   x: number;
   y: number;
   r: number;
-  dark: boolean;
+  k: number;
+  scene: StyleScene;
   head: boolean;
   dim: boolean;
   selected: boolean;
@@ -171,7 +204,23 @@ interface NodeProps {
   hovered: boolean;
   match: boolean;
   tabStop: boolean;
-  detailed: boolean;
+}
+
+/** A line around a commit that follows its shape. */
+function Ring({ kind, outline, r, gap }: { kind: string; outline: Outline | null; r: number; gap: number }) {
+  const className = `canvas-ring is-${kind}`;
+  if (!outline) return <circle className={className} r={r + gap} />;
+  const { x, y, width, height, rx } = outline;
+  return (
+    <rect
+      className={className}
+      x={x - gap}
+      y={y - gap}
+      width={width + gap * 2}
+      height={height + gap * 2}
+      rx={rx && rx + gap / 2}
+    />
+  );
 }
 
 const CommitNode = memo(function CommitNode({
@@ -179,7 +228,8 @@ const CommitNode = memo(function CommitNode({
   x,
   y,
   r,
-  dark,
+  k,
+  scene,
   head,
   dim,
   selected,
@@ -187,39 +237,33 @@ const CommitNode = memo(function CommitNode({
   hovered,
   match,
   tabStop,
-  detailed,
 }: NodeProps) {
-  const color = dark ? node.color : node.colorLight;
+  const outline = nodeOutline(scene, node, k);
+  const art = nodeArt(scene, node, k);
+  const ring = (kind: string, gap: number) => <Ring kind={kind} outline={outline} r={r} gap={gap} />;
   return (
     <g
       data-node={node.sha}
       className={`canvas-node${head ? ' is-head' : ''}${dim ? ' is-dim' : ''}`}
-      transform={`translate(${x} ${y})`}
+      transform={`translate(${Math.round(x)} ${Math.round(y)})`}
       role="button"
       tabindex={tabStop ? 0 : -1}
       aria-label={`${nodeLabel(node)}${head ? ', HEAD' : ''}${compare ? `, compare ${compare}` : ''}`}
       aria-pressed={selected}
     >
-      {match && <circle className="canvas-ring is-match" r={r + 7} />}
-      {compare && <circle className="canvas-ring is-compare" r={r + (selected ? 7 : 3.5)} />}
-      {selected && <circle className="canvas-ring is-selected" r={r + 3.5} />}
-      {hovered && !selected && !compare && <circle className="canvas-ring is-hover" r={r + 3} />}
-      <circle className="canvas-ring is-focus" r={r + 5.5} />
-      {detailed ? (
-        <>
-          <circle className="is-face" r={r} stroke={color} stroke-width={1.75} />
-          {node.isMerge && !head && <circle r={r - 2.75} fill="none" stroke={color} stroke-width="1" />}
-          <text font-size={r * 0.85}>{initials(node.authorName)}</text>
-        </>
-      ) : (
-        <circle
-          className={node.isMerge || head ? 'is-face' : undefined}
-          r={r}
-          fill={color}
-          stroke={color}
-          stroke-width={node.isMerge || head ? 2 : 0}
-        />
-      )}
+      {match && ring('match', 7)}
+      {compare && ring('compare', selected ? 7 : 3.5)}
+      {selected && ring('selected', 3.5)}
+      {hovered && !selected && !compare && ring('hover', 3)}
+      {ring('focus', 5.5)}
+      {/* A dimmed commit still hides the lines that run behind it. */}
+      {dim && !outline && <circle className="canvas-base" r={r} />}
+      {dim && outline && <rect className="canvas-base" {...outline} />}
+      <g className="canvas-marks" transform={art.scale === 1 ? undefined : `scale(${art.scale})`}>
+        {art.marks.map((mark, index) => (
+          <MarkView key={index} mark={mark} />
+        ))}
+      </g>
     </g>
   );
 });
@@ -246,16 +290,14 @@ function Chip({
   return (
     <g
       className={`canvas-chip ${state} ${className}`}
+      style={{ '--rail': color }}
       transform={`translate(${Math.round(x)} ${Math.round(y - height / 2)})`}
       data-sha={sha}
       data-ref={chip.name}
       data-kind={chip.kind}
     >
       <title>{chip.conflictFiles ? `${chip.name}\n${conflictTitle(chip.conflictFiles)}` : chip.name}</title>
-      <rect x="0.5" y="0.5" width={chip.width - 1} height={height - 1} rx="2" />
-      {chip.kind !== 'tag' && !chip.current && (
-        <rect className="canvas-chip-line" style={{ fill: color }} width="2.5" height={height} rx="1" />
-      )}
+      <rect x="0.5" y="0.5" width={chip.width - 1} height={height - 1} rx="4" />
       {chip.kind === 'tag' && <path className="canvas-chip-tag" d={`M5.5 ${height / 2 - 3.5}h4l4 3.5-4 3.5h-4z`} />}
       <text x={textX} y={height / 2}>
         {chip.text}
@@ -278,9 +320,20 @@ function RefLabelView({ label, node, dark, dim, height }: LabelViewProps) {
       {label.chips.map((chip) => {
         const at = x;
         x += chip.width + 4;
-        return <Chip key={chip.name} chip={chip} sha={label.sha} x={at} y={label.y} color={color} height={height} />;
+        return (
+          <Chip
+            key={chip.name}
+            className={label.inferred ? 'is-inferred' : ''}
+            chip={chip}
+            sha={label.sha}
+            x={at}
+            y={label.y}
+            color={color}
+            height={height}
+          />
+        );
       })}
-      {label.hidden.length > 0 && (
+      {label.hidden.length > 0 && !label.inferred && (
         <g
           className="canvas-chip is-more"
           transform={`translate(${Math.round(x)} ${Math.round(label.y - height / 2)})`}
@@ -294,9 +347,48 @@ function RefLabelView({ label, node, dark, dim, height }: LabelViewProps) {
         </g>
       )}
       {label.subject && (
-        <text className={`canvas-subject${dim ? ' is-dim' : ''}`} x={label.subject.x} y={label.y}>
+        <text className={`canvas-subject${dim ? ' is-dim' : ''}`} x={label.subject.x} y={label.subject.y ?? label.y}>
           {label.subject.text}
         </text>
+      )}
+    </>
+  );
+}
+
+function UprightLabelView({ label, node, dark }: { label: UprightLabel; node: LayoutNode; dark: boolean }) {
+  const color = dark ? node.railColor : node.railColorLight;
+  const half = UPRIGHT_WIDTH / 2;
+  return (
+    <>
+      {label.chips.map(({ chip, x, y, length }) => (
+        <g
+          key={chip.name}
+          className={`canvas-chip is-upright ${chip.current ? 'is-current' : `is-${chip.kind}`}`}
+          style={{ '--rail': color }}
+          transform={`translate(${Math.round(x)} ${Math.round(y)})`}
+          data-sha={label.sha}
+          data-ref={chip.name}
+          data-kind={chip.kind}
+        >
+          <title>{chip.conflictFiles ? `${chip.name}\n${conflictTitle(chip.conflictFiles)}` : chip.name}</title>
+          <line y1={-6} y2={length + 6} stroke={color} />
+          <rect x={-half + 0.5} y="0.5" width={UPRIGHT_WIDTH - 1} height={length - 1} rx="4" />
+          <text transform={`translate(0 ${(length - (chip.conflictFiles ? 14 : 0)) / 2}) rotate(90)`}>{chip.text}</text>
+          {chip.conflictFiles && (
+            <path className="canvas-chip-warning" d={`M0 ${length - 15}l5 9h-10zM0 ${length - 11.5}v2`} />
+          )}
+        </g>
+      ))}
+      {label.more && (
+        <g
+          className="canvas-chip is-more"
+          transform={`translate(${Math.round(label.more.x)} ${Math.round(label.more.y)})`}
+          data-sha={label.sha}
+        >
+          <title>{label.hidden.join('\n')}</title>
+          <rect x="-11.5" y="-7.5" width="23" height="15" rx="3" />
+          <text text-anchor="middle">+{label.hidden.length}</text>
+        </g>
       )}
     </>
   );
@@ -313,15 +405,15 @@ interface LabelViewProps {
 /* ---------- scene ---------- */
 
 interface SceneProps {
-  layout: GraphLayout;
+  scene: StyleScene;
+  measure: (text: string) => number;
   labels: RefLabel[];
+  uprightLabels: UprightLabel[];
   k: number;
   anchorX: number;
   anchorY: number;
   width: number;
   height: number;
-  dark: boolean;
-  headSha: string | null;
   selectedSha: string | null;
   compareA: string | null;
   compareB: string | null;
@@ -336,15 +428,15 @@ interface SceneProps {
 
 /** Everything that moves with a pan. Panning alone never renders this again. */
 const Scene = memo(function Scene({
-  layout,
+  scene,
+  measure,
   labels,
+  uprightLabels,
   k,
   anchorX,
   anchorY,
   width,
   height,
-  dark,
-  headSha,
   selectedSha,
   compareA,
   compareB,
@@ -356,7 +448,7 @@ const Scene = memo(function Scene({
   bandFill,
   bandLine,
 }: SceneProps) {
-  const ky = verticalScale(k);
+  const { layout, dark, headSha } = scene;
   const overview = k < OVERVIEW_ZOOM;
   const r = nodeRadius(k);
   const left = -anchorX - OVERSCAN;
@@ -369,7 +461,7 @@ const Scene = memo(function Scene({
     const shown = new Set<LayoutNode>();
     if (!overview) {
       for (const node of commitsBetween(layout, (left - 20) / k, (right + 20) / k)) {
-        if (node.y * ky > top - 20 && node.y * ky < bottom + 20) shown.add(node);
+        if (node.y * k > top - 20 && node.y * k < bottom + 20) shown.add(node);
       }
     }
     for (const sha of pinned) {
@@ -393,6 +485,17 @@ const Scene = memo(function Scene({
     overview && hoveredSha,
   ]);
 
+  const arrows = useMemo(
+    () =>
+      arrowHeads(scene, k, (edge) => {
+        const x = (layout.nodes.get(edge.to)?.x ?? 0) * k;
+        return x > left && x < right;
+      }),
+    [scene, k, left, right],
+  );
+  const shapes = useMemo(() => backdrop(scene, k, left, right), [scene, k, left, right]);
+  const showSubjects = k >= SUBJECT_ZOOM && uprightLabels.length === 0 && scene.id !== 'cards';
+
   return (
     <svg
       className="network-svg"
@@ -403,8 +506,8 @@ const Scene = memo(function Scene({
       <g transform={`translate(${anchorX + OVERSCAN} ${anchorY + OVERSCAN})`}>
         {layout.mode === 'author' &&
           layout.lanes.map((lane) => {
-            const y = (lane.yStart ?? 0) * ky;
-            const band = (lane.height ?? layout.laneHeight) * ky;
+            const y = (lane.yStart ?? 0) * k;
+            const band = (lane.height ?? layout.laneHeight) * k;
             return (
               <g key={lane.key}>
                 {lane.index % 2 === 1 && <rect x={left} y={y} width={right - left} height={band} fill={bandFill} />}
@@ -417,10 +520,11 @@ const Scene = memo(function Scene({
           if (overview || x < left || x > right) return null;
           return <line key={gap.minX} className="canvas-break" x1={x} x2={x} y1={top} y2={bottom} />;
         })}
-        <g className="canvas-edges" transform={`scale(${k} ${ky})`}>
+        <g className="canvas-edges" transform={`scale(${k})`}>
           <EdgeLayer
-            layout={layout}
-            dark={dark}
+            scene={scene}
+            weight={lineWeight(k)}
+            dotSize={r * 2}
             isDim={isDim}
             dimAll={searching}
             overview={overview}
@@ -428,19 +532,28 @@ const Scene = memo(function Scene({
             // The overview draws the whole history once, so zooming there only changes the scale.
             minX={overview ? -Infinity : left / k}
             maxX={overview ? Infinity : right / k}
-            minY={overview ? -Infinity : top / ky}
-            maxY={overview ? Infinity : bottom / ky}
+            minY={overview ? -Infinity : top / k}
+            maxY={overview ? Infinity : bottom / k}
           />
         </g>
-        {k >= SUBJECT_ZOOM &&
+        <g className={searching || isDim ? 'canvas-backdrop is-dim' : 'canvas-backdrop'}>
+          {shapes.map(({ key, ...mark }) => (
+            <MarkView key={key} mark={mark} />
+          ))}
+          {arrows.map(({ color, d }) => (
+            <path key={color} fill={color} d={d} />
+          ))}
+        </g>
+        {showSubjects &&
           nodes.map((node) => {
-            if (isDim?.(node)) return null;
+            // Below a merge the next branch flows away, so there is no room for text.
+            if (isDim?.(node) || (scene.id === 'river' && node.isMerge)) return null;
             if (labels.some((label) => label.sha === node.sha && label.subject)) return null;
             const room = subjectRoom(layout, node, k);
-            const text = room >= 48 ? fitText(node.subject, room, measureText) : '';
+            const text = room >= 48 ? fitText(node.subject, room, measure) : '';
             return (
               text && (
-                <text key={node.sha} className="canvas-subject" x={node.x * k + r + 3} y={node.y * ky + 10}>
+                <text key={node.sha} className="canvas-subject" x={node.x * k + r + 3} y={node.y * k + 10}>
                   {text}
                 </text>
               )
@@ -451,9 +564,10 @@ const Scene = memo(function Scene({
             key={node.sha}
             node={node}
             x={node.x * k}
-            y={node.y * ky}
+            y={node.y * k}
             r={overview ? 4 : r}
-            dark={dark}
+            k={k}
+            scene={scene}
             head={node.sha === headSha}
             dim={isDim !== null && isDim(node) && node.sha !== selectedSha}
             selected={node.sha === selectedSha}
@@ -461,9 +575,13 @@ const Scene = memo(function Scene({
             hovered={node.sha === hoveredSha}
             match={node.sha === activeMatch}
             tabStop={node.sha === tabStop}
-            detailed={k >= 0.75}
           />
         ))}
+        {uprightLabels.map((label) => {
+          const node = layout.nodes.get(label.sha)!;
+          if (node.x * k < left - 20 || node.x * k > right + 20) return null;
+          return <UprightLabelView key={label.sha} label={label} node={node} dark={dark} />;
+        })}
         {labels.map((label) => {
           if (label.x > right || label.x + label.width + 300 < left) return null;
           if (label.y < top - 20 || label.y > bottom + 20) return null;
@@ -483,6 +601,56 @@ const Scene = memo(function Scene({
   );
 });
 
+const ACTIVITY_HEIGHT = 40;
+
+const changedLines = (scene: StyleScene, sha: string) => {
+  const [added, deleted] = scene.sizes?.[sha] ?? [0, 0];
+  return added + deleted;
+};
+/** A merge brings no work of its own. */
+const hasBar = (scene: StyleScene, node: LayoutNode) => !node.isMerge && changedLines(scene, node.sha) > 0;
+
+/** Changed lines of every commit, below the commit itself. */
+const Activity = memo(function Activity({
+  scene,
+  k,
+  anchorX,
+  width,
+}: {
+  scene: StyleScene;
+  k: number;
+  anchorX: number;
+  width: number;
+}) {
+  const paths = new Map<string, string>();
+  for (const node of commitsBetween(scene.layout, (-anchorX - OVERSCAN) / k, (-anchorX + width + OVERSCAN) / k)) {
+    if (!hasBar(scene, node)) continue;
+    const lines = changedLines(scene, node.sha);
+    const height = Math.min(ACTIVITY_HEIGHT - 18, 2 + Math.log2(1 + lines) * 1.8);
+    const color = scene.dark ? node.railColor : node.railColorLight;
+    paths.set(
+      color,
+      `${paths.get(color) ?? ''}M${Math.round(node.x * k + anchorX + OVERSCAN)} ${ACTIVITY_HEIGHT}v${-height}`,
+    );
+  }
+  return (
+    <svg style={{ left: -OVERSCAN }} width={width + OVERSCAN * 2} height={ACTIVITY_HEIGHT}>
+      {Array.from(paths, ([color, d]) => (
+        <path key={color} d={d} stroke={color} stroke-width={clamp(k * 18, 1, 18)} />
+      ))}
+    </svg>
+  );
+});
+
+function LineCount({ lines: [added, deleted] }: { lines: LineCounts }) {
+  return (
+    <span className="canvas-tip-lines">
+      <b className="is-added">+{added.toLocaleString()}</b> <b className="is-deleted">−{deleted.toLocaleString()}</b>{' '}
+      {added + deleted === 1 ? 'line' : 'lines'}
+    </span>
+  );
+}
+
 function RailNames({
   layout,
   names,
@@ -498,7 +666,6 @@ function RailNames({
   currentBranch: string | null;
   forecasts: Record<string, BranchForecast>;
 }) {
-  const ky = verticalScale(viewport.k);
   const height = labelHeight(viewport.k);
   return (
     <svg className="canvas-names">
@@ -534,7 +701,7 @@ function RailNames({
             <g
               key={lane.key}
               className="canvas-chip is-lane"
-              transform={`translate(4 ${Math.round((lane.yStart ?? 0) * ky + viewport.y) + 2})`}
+              transform={`translate(4 ${Math.round((lane.yStart ?? 0) * viewport.k + viewport.y) + 2})`}
             >
               <title>{lane.name}</title>
               <rect width={Math.ceil(measureText(text)) + 12} height={height} />
@@ -606,8 +773,10 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   hasMore,
   loadingMore,
   onLoadMore,
-  fitToken,
   latestToken,
+  graphStyle = DEFAULT_GRAPH_STYLE,
+  wheel = 'move',
+  sizes = null,
 }: NetworkCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size>({ width: 900, height: 600 });
@@ -615,6 +784,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   const [dragging, setDragging] = useState(false);
   const [focusedSha, setFocusedSha] = useState<string | null>(null);
   const [tipSha, setTipSha] = useState<string | null>(null);
+  /** The commit whose bar in the strip of changed lines is under the pointer. */
+  const [barSha, setBarSha] = useState<string | null>(null);
 
   // Several input events can arrive before the parent renders again, so they build on this copy.
   const live = useRef(viewport);
@@ -654,7 +825,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       if (!node) return;
       const { x, y, k } = live.current;
       const sx = node.x * k + x;
-      const sy = node.y * verticalScale(k) + y;
+      const sy = node.y * k + y;
       const near = (
         value: number,
         low: number,
@@ -702,11 +873,11 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       return;
     }
     let next = live.current;
-    const ky = verticalScale(next.k);
+    const { k } = next;
     if (before.layout !== layout) {
       // Older commits are added on the left. Hold on to a commit near the center so that nothing jumps.
       const centerX = (before.size.width / 2 - next.x) / next.k;
-      const centerY = (before.size.height / 2 - next.y) / ky;
+      const centerY = (before.size.height / 2 - next.y) / k;
       let anchor: LayoutNode | undefined;
       let distance = Infinity;
       for (const node of before.layout.nodes.values()) {
@@ -718,22 +889,21 @@ export const NetworkCanvas = memo(function NetworkCanvas({
         return;
       }
       const moved = layout.nodes.get(anchor.sha)!;
-      next = { x: next.x + (anchor.x - moved.x) * next.k, y: next.y + (anchor.y - moved.y) * ky, k: next.k };
+      next = { x: next.x + (anchor.x - moved.x) * next.k, y: next.y + (anchor.y - moved.y) * k, k: next.k };
     }
     const selected = selectedSha ? before.layout.nodes.get(selectedSha) : undefined;
     const sx = selected ? selected.x * live.current.k + live.current.x : -1;
-    const sy = selected ? selected.y * ky + live.current.y : -1;
+    const sy = selected ? selected.y * k + live.current.y : -1;
     move(next);
     // Opening the details panel shrinks the graph. Do not let it cover the commit it describes.
     if (selected && sx >= 0 && sy >= 0 && sx <= before.size.width && sy <= before.size.height) show(selected.sha, true);
   }, [layout, size, measured]);
 
-  const tokens = useRef({ fitToken, latestToken });
+  const tokens = useRef({ latestToken });
   useEffect(() => {
-    if (tokens.current.fitToken !== fitToken) goTo('fit');
     if (tokens.current.latestToken !== latestToken) goTo('latest');
-    tokens.current = { fitToken, latestToken };
-  }, [fitToken, latestToken]);
+    tokens.current = { latestToken };
+  }, [latestToken]);
 
   // A request left over from before this view was opened counts only if it is still the selection.
   const revealed = useRef(reveal && reveal.sha !== selectedSha ? reveal.seq : null);
@@ -748,8 +918,8 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       const { x, y, k: old } = live.current;
       const { k } = clampViewport({ x, y, k: old * factor }, layout, size);
       const worldX = (px - x) / old;
-      const worldY = (py - y) / verticalScale(old);
-      move({ x: px - worldX * k, y: py - worldY * verticalScale(k), k });
+      const worldY = (py - y) / old;
+      move({ x: px - worldX * k, y: py - worldY * k, k });
     },
     [layout, size, move],
   );
@@ -818,14 +988,16 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? size.height : 1;
     let dx = event.deltaX * unit;
     let dy = event.deltaY * unit;
-    if (event.ctrlKey || event.metaKey) {
+    // Sideways movement can only mean moving, and Shift is how a plain mouse asks for it.
+    const sideways = event.shiftKey || Math.abs(dx) > Math.abs(dy);
+    if (event.ctrlKey || event.metaKey || (wheel === 'zoom' && !sideways)) {
       const rect = event.currentTarget.getBoundingClientRect();
       // Pinches arrive as many small steps, wheel notches as one of about 100.
       const speed = Math.abs(dy) < 40 ? 0.01 : 0.0022;
       zoomAt(Math.exp(-dy * speed), event.clientX - rect.left, event.clientY - rect.top);
       return;
     }
-    const fitsVertically = layout.height * verticalScale(live.current.k) <= size.height;
+    const fitsVertically = layout.height * live.current.k <= size.height;
     if (dx === 0 && (event.shiftKey || fitsVertically)) [dx, dy] = [dy, 0];
     const { x, y, k } = live.current;
     move({ x: x - dx, y: y - dy, k });
@@ -932,7 +1104,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     const centerOnNode = (factor: number) => {
       if (!node) return zoomAt(factor);
       const { x, y, k } = live.current;
-      zoomAt(factor, clamp(node.x * k + x, 0, size.width), clamp(node.y * verticalScale(k) + y, 0, size.height));
+      zoomAt(factor, clamp(node.x * k + x, 0, size.width), clamp(node.y * k + y, 0, size.height));
     };
     if (event.key === '+' || event.key === '=') {
       used();
@@ -960,7 +1132,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       onMenu(
         { type: 'commit', commit },
         rect.left + clamp(node.x * k + x, 0, size.width),
-        rect.top + clamp(node.y * verticalScale(k) + y + nodeRadius(k), 0, size.height),
+        rect.top + clamp(node.y * k + y + nodeRadius(k), 0, size.height),
       );
       return;
     }
@@ -999,11 +1171,36 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   }, [matches, highlightedAuthor]);
 
   const { k } = viewport;
-  const labels = useMemo(
-    () => placeRefLabels(layout, { k, headSha, currentBranch, showTags, forecasts, measure: measureText }),
-    [layout, k, headSha, currentBranch, showTags, forecasts],
+  const spec = styleSpec(graphStyle);
+  const measure = spec.mono ? measureMono : measureText;
+  const scene = useMemo<StyleScene>(
+    () => ({ id: graphStyle, layout, dark, ink: PAGE_INK, headSha, sizes: spec.sizes ? sizes : null, measure }),
+    [graphStyle, layout, dark, headSha, spec.sizes && sizes, measure],
   );
-  const names = placeRailNames(layout, labels, { k, left: -viewport.x, right: size.width - viewport.x }, measureText);
+  const upright = usesUprightLabels(graphStyle, k);
+  const halfHeight = k >= 0.75 ? spec.halfHeight : undefined;
+  const [labels, uprightLabels] = useMemo<[RefLabel[], UprightLabel[]]>(() => {
+    const options = { k, headSha, currentBranch, showTags, forecasts, measure, halfHeight };
+    return upright
+      ? [[], placeUprightLabels(layout, options)]
+      : [
+          spec.below
+            ? namesBelow(layout, placeRefLabels(layout, options), { k, measure })
+            : placeRefLabels(layout, { ...options, above: spec.above && halfHeight !== undefined }),
+          [],
+        ];
+  }, [layout, k, headSha, currentBranch, showTags, forecasts, measure, spec, halfHeight, upright]);
+  const view = { k, left: -viewport.x, right: size.width - viewport.x };
+  // Upright names already hang from their commits, so only a branch whose tip is out of view is named again.
+  const names = placeRailNames(layout, labels, view, measure, halfHeight).filter(
+    ({ segment }) =>
+      (!upright || !segment.inferred) &&
+      // Already named below the branch, unless that place is out of view.
+      !(
+        spec.below &&
+        labels.some((l) => l.sha === segment.sha && l.x + l.width > view.left + 20 && l.x < view.right - 20)
+      ),
+  );
 
   const anchorX = Math.round(viewport.x / ANCHOR_STEP) * ANCHOR_STEP;
   const anchorY = Math.round(viewport.y / ANCHOR_STEP) * ANCHOR_STEP;
@@ -1022,9 +1219,26 @@ export const NetworkCanvas = memo(function NetworkCanvas({
     [ticks, firstTick, lastTick],
   );
 
-  const tipNode = tipSha && tipSha === hoveredSha && !dragging ? layout.nodes.get(tipSha) : undefined;
+  const handleStripMove = (event: JSX.TargetedPointerEvent<HTMLDivElement>) => {
+    if (drag.current) return;
+    const x = (event.clientX - event.currentTarget.getBoundingClientRect().left - viewport.x) / k;
+    // Generous, because a small change makes a bar that is hard to hit.
+    const reach = Math.max(30, 8 / k);
+    let nearest: LayoutNode | null = null;
+    for (const node of commitsBetween(layout, x - reach, x + reach)) {
+      if (hasBar(scene, node) && (!nearest || Math.abs(node.x - x) < Math.abs(nearest.x - x))) nearest = node;
+    }
+    const sha = nearest?.sha ?? null;
+    if (sha !== barSha) setBarSha(sha);
+    if (sha !== hoveredSha) onHover(sha);
+  };
+
+  const tipFor = barSha ?? tipSha;
+  const tipNode = tipFor && tipFor === hoveredSha && !dragging ? layout.nodes.get(tipFor) : undefined;
+  const tipLines = tipNode && scene.sizes?.[tipNode.sha];
+  const barNode = hoveredSha && !dragging ? layout.nodes.get(hoveredSha) : undefined;
   const tipX = tipNode ? tipNode.x * k + viewport.x : 0;
-  const tipY = tipNode ? tipNode.y * verticalScale(k) + viewport.y : 0;
+  const tipY = tipNode ? tipNode.y * k + viewport.y : 0;
 
   const colors = {
     '--graph-selected': palette.selectedRing,
@@ -1036,7 +1250,7 @@ export const NetworkCanvas = memo(function NetworkCanvas({
   } as JSX.CSSProperties;
 
   return (
-    <div className="canvas-scroll" style={colors}>
+    <div className={`canvas-scroll ${labelClass(graphStyle)}${spec.mono ? ' is-mono' : ''}`} style={colors}>
       <div className="canvas-axis">
         <div
           className="canvas-axis-track"
@@ -1085,18 +1299,19 @@ export const NetworkCanvas = memo(function NetworkCanvas({
       >
         <div
           className="canvas-world"
-          style={{ transform: `translate(${viewport.x - anchorX}px, ${viewport.y - anchorY}px)` }}
+          // Between two pixels every line and letter would be smeared over both.
+          style={{ transform: `translate(${snap(viewport.x - anchorX)}px, ${snap(viewport.y - anchorY)}px)` }}
         >
           <Scene
-            layout={layout}
+            scene={scene}
+            measure={measure}
             labels={labels}
+            uprightLabels={uprightLabels}
             k={k}
             anchorX={anchorX}
             anchorY={anchorY}
             width={size.width}
             height={size.height}
-            dark={dark}
-            headSha={headSha}
             selectedSha={selectedSha}
             compareA={compareA}
             compareB={compareB}
@@ -1120,17 +1335,22 @@ export const NetworkCanvas = memo(function NetworkCanvas({
 
         {tipNode && (
           <div
-            className="canvas-tip"
+            className={`canvas-tip${barSha ? ' is-bar' : ''}`}
             aria-hidden="true"
             style={{
               left: `${clamp(tipX + 14, 4, Math.max(4, size.width - 348))}px`,
-              ...(tipY > size.height / 2 ? { bottom: `${size.height - tipY + 20}px` } : { top: `${tipY + 20}px` }),
+              ...(barSha
+                ? { bottom: '6px' }
+                : tipY > size.height / 2
+                  ? { bottom: `${size.height - tipY + 20}px` }
+                  : { top: `${tipY + 20}px` }),
             }}
           >
             <strong>{tipNode.subject}</strong>
             <span>
               {tipNode.authorName}, {formatDate(tipNode.date)}, {shortSha(tipNode.sha)}
             </span>
+            {tipLines && <LineCount lines={tipLines} />}
           </div>
         )}
 
@@ -1149,6 +1369,28 @@ export const NetworkCanvas = memo(function NetworkCanvas({
           </button>
         </div>
       </div>
+      {spec.below && scene.sizes && (
+        <div
+          className="canvas-activity"
+          aria-hidden="true"
+          onPointerMove={handleStripMove}
+          onPointerLeave={() => {
+            setBarSha(null);
+            if (barSha) onHover(null);
+          }}
+        >
+          {barNode && (
+            <div
+              className="canvas-activity-mark"
+              style={{ left: `${Math.round(barNode.x * k + viewport.x)}px`, width: `${clamp(k * 18, 1, 18) + 6}px` }}
+            />
+          )}
+          <div style={{ transform: `translateX(${snap(viewport.x - anchorX)}px)` }}>
+            <Activity scene={scene} k={k} anchorX={anchorX} width={size.width} />
+          </div>
+          <span>Changed lines</span>
+        </div>
+      )}
     </div>
   );
 });

@@ -26,6 +26,7 @@ const GROUPS: Array<{ title: string; keys: Array<[string[], string]> }> = [
     keys: [
       [['+', '-', '0'], 'Zoom in, zoom out, reset'],
       [['Ctrl+wheel'], 'Zoom at the pointer'],
+      [['Shift+wheel'], 'Move sideways'],
       [['L'], 'Group by author or branch'],
       [['M'], 'Minimap'],
     ],

@@ -84,12 +84,6 @@ export function getWebviewHtml(
   <style>
     html, body, #root { height: 100% !important; }
     body { margin: 0 !important; overflow: hidden !important; }
-    .app { height: 100% !important; display: flex !important; flex-direction: column !important; min-height: 0 !important; }
-    .main { flex: 1 1 auto !important; min-height: 0 !important; display: flex !important; }
-    .canvas-column { flex: 1 1 auto !important; min-width: 0 !important; min-height: 0 !important; display: flex !important; flex-direction: column !important; }
-    .canvas-scroll { flex: 1 1 auto !important; min-height: 0 !important; position: relative !important; overflow: hidden !important; }
-    .canvas-viewport { position: absolute !important; inset: 0 !important; overflow: hidden !important; }
-    .network-svg { display: block !important; }
   </style>
   ${safeInlineCss ? `<style>\n${safeInlineCss}\n  </style>` : `<link rel="stylesheet" href="${style}" />`}
   <title>Git Network</title>

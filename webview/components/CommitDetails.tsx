@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import type { Commit } from '../../src/types';
 import { formatDate, relativeDate, shortSha } from '../utils';
+import { Avatar } from './Avatar';
 import { CopyIcon } from './Icons';
 
 const ISSUE_RE = /(^|[^\w/&#])#(\d{1,12})\b/g;
@@ -42,6 +43,7 @@ export interface CommitDetailsProps {
   /** Subjects of loaded commits, to describe the parents. */
   subjectOf: (sha: string) => string | undefined;
   isHead: boolean;
+  dark: boolean;
   onGoTo: (sha: string) => void;
   onCopySha: (sha: string) => void;
   onOpenIssue: ((issue: string) => void) | null;
@@ -78,6 +80,7 @@ export function CommitDetails({
   children,
   subjectOf,
   isHead,
+  dark,
   onGoTo,
   onCopySha,
   onOpenIssue,
@@ -87,16 +90,19 @@ export function CommitDetails({
   return (
     <section className="details-info" aria-label="Commit">
       <p className="details-subject">{linkIssues(commit.subject, onOpenIssue)}</p>
+      <div className="details-author">
+        <Avatar commit={commit} dark={dark} large />
+        <div>
+          <div>
+            <strong>{commit.authorName}</strong> <span className="muted">{commit.authorEmail}</span>
+          </div>
+          <div className="muted">
+            {formatDate(commit.date)} ({relativeDate(commit.date)})
+          </div>
+        </div>
+      </div>
       {body && <div className="commit-message">{linkIssues(body, onOpenIssue)}</div>}
       <dl className="details-meta">
-        <dt>Author</dt>
-        <dd>
-          {commit.authorName} <span className="muted">{commit.authorEmail}</span>
-        </dd>
-        <dt>Date</dt>
-        <dd>
-          {formatDate(commit.date)} <span className="muted">{relativeDate(commit.date)}</span>
-        </dd>
         <dt>Commit</dt>
         <dd>
           <button

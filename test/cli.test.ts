@@ -45,11 +45,18 @@ describe('CLI (headless JSON)', () => {
     writeFileSync(join(repo, 'a.txt'), 'hello\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-q', '-m', 'root');
-    // Add an empty commit (info) and an identity-split commit (warn)
+    // Add an empty commit and an identity-split commit (info), and a merge that drops a change (warn)
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'empty trigger');
     writeFileSync(join(repo, 'b.txt'), 'world\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-q', '-m', 'split identity', '--author', 'test user <alias@example.com>');
+    git(repo, 'switch', '-q', '-c', 'dropped');
+    writeFileSync(join(repo, 'c.txt'), 'dropped\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'dropped');
+    git(repo, 'switch', '-q', '-');
+    git(repo, 'merge', '-q', '-s', 'ours', '--no-edit', 'dropped');
+    git(repo, 'branch', '-q', '-D', 'dropped');
 
     const out: string[] = [];
     const err: string[] = [];
@@ -60,7 +67,7 @@ describe('CLI (headless JSON)', () => {
     const health = JSON.parse(out[0]);
     expect(health.v).toBe(1);
     expect(health.counts.warn).toBe(1);
-    expect(health.counts.info).toBe(1);
+    expect(health.counts.info).toBe(2);
 
     out.length = 0;
     const failCode = await runCli(['health', '--repo', repo, '--json', '--fail-on', 'warn'], io);
@@ -72,7 +79,7 @@ describe('CLI (headless JSON)', () => {
     const page = JSON.parse(out[0]);
     expect(page.items).toHaveLength(1);
     const id = page.items[0].id;
-    expect(page.items[0].rule).toBe('identity-split');
+    expect(page.items[0].rule).toBe('noop-merge');
 
     out.length = 0;
     const explainCode = await runCli(['explain', id, '--repo', repo, '--json'], io);
@@ -85,7 +92,8 @@ describe('CLI (headless JSON)', () => {
     expect(out[0]).toContain('warns=1');
     out.length = 0;
     expect(await runCli(['findings', '--repo', repo], io)).toBe(0);
-    expect(out[0]).toContain('identity-split');
+    expect(out.join('\n')).toContain('noop-merge');
+    expect(out.join('\n')).toContain('[info]');
     out.length = 0;
     expect(await runCli(['explain', id, '--repo', repo], io)).toBe(0);
     expect(out[0]).toContain(id);

@@ -2,7 +2,6 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { createInterface } from 'readline';
 import {
-  analyzeSnapshot,
   buildHealthReport,
   paginateFindings,
   sanitizeUntrusted,
@@ -13,6 +12,7 @@ import {
 } from './findings';
 import { runDeepScan } from './deepScan';
 import { openRepository } from './repoAccess';
+import { analyzeRepository } from './historyScan';
 import { collectRepoSnapshot } from './snapshotCollector';
 
 declare const __APP_VERSION__: string | undefined;
@@ -55,7 +55,10 @@ export const MCP_TOOLS = [
       properties: {
         repo: { type: 'string', description: 'Path to the Git repository (defaults to ".")' },
         limit: { type: 'integer', minimum: 1, maximum: 10000, description: 'Max commits to scan (default 2000)' },
-        deep: { type: 'boolean', description: 'Include tree scan and merge-tree conflict forecast (opt-in)' },
+        deep: {
+          type: 'boolean',
+          description: 'Include tree scan, history scan and merge-tree conflict forecast (opt-in)',
+        },
       },
       additionalProperties: false,
     },
@@ -63,7 +66,7 @@ export const MCP_TOOLS = [
   {
     name: 'findings',
     description:
-      'List structured, sanitized Git findings across all built-in rules (set deep=true to include tree scan and conflict forecast). Read-only.',
+      'List structured, sanitized Git findings across all built-in rules (set deep=true to include tree scan, history scan and conflict forecast). Read-only.',
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -74,7 +77,10 @@ export const MCP_TOOLS = [
         limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Page size (default 20)' },
         scan_limit: { type: 'integer', minimum: 1, maximum: 10000, description: 'Max commits to scan (default 2000)' },
         cursor: { type: 'string', description: 'Pagination cursor from previous response' },
-        deep: { type: 'boolean', description: 'Include tree scan and merge-tree conflict forecast (opt-in)' },
+        deep: {
+          type: 'boolean',
+          description: 'Include tree scan, history scan and merge-tree conflict forecast (opt-in)',
+        },
       },
       additionalProperties: false,
     },
@@ -200,13 +206,14 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
             limit: asLimit(args.limit, 2000),
             git,
           });
-          const base = analyzeSnapshot(snapshot);
+          const base = await analyzeRepository(snapshot, git);
           const deep = includeDeep
             ? await runDeepScan(snapshot, { includeConflictForecast: true, git })
             : {
                 findings: [],
                 skipped: [
                   { rule: 'tree-scan', why: 'opt_in' },
+                  { rule: 'history-scan', why: 'opt_in' },
                   { rule: 'conflict-forecast', why: 'opt_in' },
                 ],
               };
@@ -271,7 +278,7 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
             limit: asLimit(args.scan_limit, 2000),
             git,
           });
-          const base = analyzeSnapshot(snapshot);
+          const base = await analyzeRepository(snapshot, git);
           const allFindings = includeDeep
             ? sortFindings([
                 ...base.findings,
@@ -304,7 +311,7 @@ export async function handleMcpRequest(req: unknown, options: McpServerOptions =
           limit: asLimit(args.limit, 2000),
           git,
         });
-        const base = analyzeSnapshot(snapshot);
+        const base = await analyzeRepository(snapshot, git);
         const allFindings = includeDeep
           ? sortFindings([
               ...base.findings,
