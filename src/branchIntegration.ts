@@ -150,10 +150,12 @@ export async function withIntegration(snapshot: RepoSnapshot, git: GitRunOptions
   const unfinished = new Set<string>();
   for (const branch of branches) {
     const answers = targets.map(({ into, sha }) => ({ into, answer: known.get(keyOf(sha, branch.sha)) }));
-    if (answers.every(({ answer }) => answer === 'open')) unfinished.add(branch.sha);
-    for (const { into, answer } of answers) {
-      if (answer && answer !== 'open' && !integrated.has(branch.sha)) integrated.set(branch.sha, { into, ...answer });
-    }
+    // A target that still has the changes says more than one that only had them once.
+    const arrived = answers.flatMap(({ into, answer }) => (answer && answer !== 'open' ? [{ into, answer }] : []));
+    const best = arrived.find(({ answer }) => !answer.commit) ?? arrived[0];
+    if (best)
+      integrated.set(branch.sha, { into: best.into, ...best.answer, ...(arrived.length > 1 ? { inBoth: true } : {}) });
+    else if (answers.some(({ answer }) => answer === 'open')) unfinished.add(branch.sha);
   }
   return { ...snapshot, integrated, unfinished };
 }

@@ -12,6 +12,7 @@ import {
   getGitDirs,
   getRefInfos,
   getRepoInfo,
+  listFiles,
   loadCommits,
   readLocalBranches,
   searchCommits,
@@ -27,7 +28,14 @@ import { webPageUrl, webUrlFromRemote } from './webLinks';
 import { GitError, setGitBinary } from './gitRunner';
 import { AuthorRegistry } from './authorNormalizer';
 import { DiffContentProvider, DIFF_SCHEME } from './diffContentProvider';
-import { sanitizeUntrusted, sortFindings, type Finding, type RepoSnapshot } from './findings';
+import {
+  describeIdentity,
+  sanitizePath,
+  sanitizeUntrusted,
+  sortFindings,
+  type Finding,
+  type RepoSnapshot,
+} from './findings';
 import { runDeepScan } from './deepScan';
 import { analyzeRepository } from './historyScan';
 import { collectRepoSnapshot } from './snapshotCollector';
@@ -329,6 +337,7 @@ function toWebviewCommits(raw: RawCommit[], refInfos: Map<string, RefInfo[]>): C
 
   return raw.map((commit) => {
     const author = registry.resolve(commit.authorName, commit.authorEmail);
+    const identity = describeIdentity(commit.authorName, commit.authorEmail);
     const refs = selectRefs(refInfos.get(commit.sha) ?? [], refOptions);
     const refKinds: Record<string, 'local' | 'remote' | 'tag'> = Object.create(null);
     const rank = { local: 0, remote: 1, tag: 2 };
@@ -348,6 +357,7 @@ function toWebviewCommits(raw: RawCommit[], refInfos: Map<string, RefInfo[]>): C
       authorKey: author.key,
       authorName: author.name,
       authorEmail: author.email,
+      ...(identity === describeIdentity(author.name, author.email) ? {} : { identity }),
       authorColor: author.color,
       authorColorLight: author.colorLight,
       date: commit.date,
@@ -502,6 +512,8 @@ async function openGraph(preferredRepoRoot?: string): Promise<void> {
       void startWatchers(panelState.repoRoot, gen);
       startAutoFetch();
       diffProvider.setRepoRoot(panelState.repoRoot);
+      // The switch stopped a count that the graph still waits for.
+      panel?.webview.postMessage({ type: 'commitSizes', sizes: {}, interrupted: true });
     }
     const message = error instanceof Error ? error.message : String(error);
     reportError(`Could not open ${sanitizeLabel(path.basename(repoRoot))}`, message);
@@ -961,17 +973,30 @@ async function openWorkingFile(repoRoot: string, relativePath: string, state?: C
   }
 }
 
-async function openFoundFile(repoRoot: string, relativePath: string, line?: number, sha?: string): Promise<void> {
-  const full = await insideRepo(repoRoot, relativePath);
-  const inWorkingTree = full !== null && (await lstat(full).catch(() => null)) !== null;
+/**
+ * Opens a file that a finding names, as of `sha` when one is given. Findings hold cleaned-up names, which can differ from
+ * the real one or stand for several files, so the name is looked up instead of used as it is.
+ */
+async function openFoundFile(repoRoot: string, shownPath: string, line?: number, sha?: string): Promise<void> {
+  const warn = (message: string) => panel?.webview.postMessage({ type: 'toast', message, level: 'warn' });
   const revision = sha ?? defaultTipByRepo.get(repoRoot);
+  const names = revision ? await listFiles(repoRoot, revision).catch(() => []) : [];
+  const matching = names.filter((name) => sanitizePath(name) === shownPath);
+  if (matching.length > 1) {
+    warn(`Several files look like ${shownPath}`);
+    return;
+  }
+  const relativePath = matching[0] ?? shownPath;
   try {
-    if (inWorkingTree) {
+    const full = await insideRepo(repoRoot, relativePath);
+    if (!full) throw new Error('outside the repository');
+    const inWorkingTree = (await lstat(full).catch(() => null)) !== null;
+    if (inWorkingTree && !(sha && matching.length > 0)) {
       const at = line === undefined ? null : new vscode.Range(line - 1, 0, line - 1, 0);
       await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(full), at ? { selection: at } : undefined);
       return;
     }
-    if (!full || !revision) throw new Error('not found');
+    if (!revision || matching.length === 0) throw new Error('not found');
     diffProvider.setRepoRoot(repoRoot);
     const uri = vscode.Uri.from({
       scheme: DIFF_SCHEME,
@@ -982,7 +1007,7 @@ async function openFoundFile(repoRoot: string, relativePath: string, line?: numb
     const label = sanitizeLabel(`${path.posix.basename(relativePath)} (${revision.slice(0, 8)})`);
     await vscode.commands.executeCommand('vscode.open', uri, undefined, label);
   } catch {
-    panel?.webview.postMessage({ type: 'toast', message: `Could not open ${relativePath}`, level: 'warn' });
+    warn(`Could not open ${shownPath}`);
   }
 }
 
@@ -1016,19 +1041,25 @@ function refFingerprint(snapshot: RepoSnapshot): string {
   return [snapshot.defaultBranch ?? '', snapshot.defaultSha ?? '', ...refs].join('\n');
 }
 
-/** Where the branches are that the findings name. Local names win over remote ones. */
+/** Where the branches are that the findings name, as far as the name is clear. Local names win over remote ones. */
 function tipsOfNamedBranches(findings: Finding[], refs: RepoSnapshot['refs']): Record<string, string> {
   const named = new Set(
     findings.flatMap(({ untrusted }) => [untrusted.branch, untrusted.branches, untrusted.conflicts_with].flat()),
   );
-  const tips = new Map<string, string>();
+  const tips = new Map<string, { ref: string; sha: string }>();
+  const ambiguous = new Set<string>();
   for (const kind of ['remote', 'local']) {
     for (const ref of refs) {
       const name = sanitizeUntrusted(ref.name);
-      if (ref.kind === kind && named.has(name)) tips.set(name, ref.sha);
+      if (ref.kind !== kind || !named.has(name)) continue;
+      // Long names are shortened, and then two of them can look the same.
+      if ((tips.get(name)?.ref ?? ref.name) !== ref.name) ambiguous.add(name);
+      tips.set(name, { ref: ref.name, sha: ref.sha });
     }
   }
-  return Object.fromEntries(tips);
+  return Object.fromEntries(
+    Array.from(tips, ([name, { sha }]) => [name, sha]).filter(([name]) => !ambiguous.has(name)),
+  );
 }
 
 async function sendFindings(repoRoot: string, gen = sessionGen): Promise<void> {

@@ -367,6 +367,13 @@ describe('App', () => {
     render(<App />);
     await open();
     const [{ authorName, authorEmail, authorKey }] = initialData.commits;
+    // An alias in the settings gave this person another name than their commits have.
+    const commits = initialData.commits.map((commit) =>
+      commit.authorKey === authorKey
+        ? { ...commit, authorName: 'Alias', identity: `${authorName} <${authorEmail}>` }
+        : commit,
+    );
+    send({ type: 'update', data: { ...initialData, commits }, config, appended: false });
     const split: Finding = {
       id: 'f-cccccc',
       rule: 'identity-split',
@@ -382,7 +389,8 @@ describe('App', () => {
     fireEvent.click(document.querySelector('.health-button')!);
     fireEvent.click(button('Show their commits'));
     const own = initialData.commits.filter((commit) => commit.authorKey === authorKey).map((commit) => commit.sha);
-    await waitFor(() => expect(rowShas().every((sha) => own.includes(sha!))).toBe(true));
+    expect(own.length).toBeLessThan(initialData.commits.length);
+    await waitFor(() => expect(rowShas()).toEqual(own));
     expect(dock()?.getAttribute('aria-label')).toBe('Repository health');
   });
 
@@ -524,6 +532,34 @@ describe('App', () => {
     // Commits that could not be counted are not asked for again.
     await wait(50);
     expect(count('requestSizes')).toBe(1);
+  });
+
+  it('asks again for sizes that a failed switch interrupted, and exports only when all are known', async () => {
+    saved = { repos: {}, last: { graphStyle: 'river', view: 'list' } };
+    render(<App />);
+    await open();
+    fireEvent.click(button('List'));
+    expect(count('requestSizes')).toBe(0);
+    fireEvent.click(button('More'));
+    menuItem('Export network as SVG');
+    await waitFor(() => expect(count('requestSizes')).toBe(1));
+    send({ type: 'commitSizes', sizes: {}, interrupted: true });
+    await waitFor(() => expect(count('requestSizes')).toBe(2));
+    expect(count('exportSvg')).toBe(0);
+    const { shas } = last('requestSizes')!;
+    send({ type: 'commitSizes', sizes: Object.fromEntries(shas.map((sha) => [sha, [1, 1]])) });
+    await waitFor(() => expect(count('exportSvg')).toBe(1));
+  });
+
+  it('starts again after an error without asking VS Code for its API twice', async () => {
+    const acquire = vi.fn((globalThis as unknown as { acquireVsCodeApi: () => unknown }).acquireVsCodeApi);
+    vi.stubGlobal('acquireVsCodeApi', acquire);
+    render(<App />).unmount();
+    render(<App />);
+    await open();
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(count('ready')).toBe(2);
+    vi.unstubAllGlobals();
   });
 
   it('survives saved state of an unknown shape', async () => {

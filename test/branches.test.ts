@@ -113,6 +113,37 @@ describe('branches that arrived without a merge', () => {
     expect(await finished(dir)).toEqual([]);
   });
 
+  it('does not select a branch for deletion whose changes may be gone again', async () => {
+    const dir = initRepo();
+    const reasons = async () =>
+      findCleanupCandidates(await withIntegration(await collectRepoSnapshot(dir))).map(({ name, reason }) => [
+        name,
+        reason,
+      ]);
+    branch(dir, 'topic', { f: lines({ 3: 'topic' }) });
+    commit(dir, 'main moved', { g: '2\n' });
+    squash(dir, 'topic');
+    expect(await reasons()).toEqual([['topic', 'integrated']]);
+    clock += 60;
+    git(dir, 'revert', '--no-edit', 'HEAD');
+    expect(await reasons()).toEqual([]);
+    commit(dir, 'something else instead', { f: lines({ 3: 'instead' }) });
+    expect(await reasons()).toEqual([['topic', 'arrived']]);
+  });
+
+  it('does not go by an old state of develop when the branch conflicts with main', async () => {
+    const dir = initRepo();
+    git(dir, 'branch', 'develop');
+    branch(dir, 'topic', { f: lines({ 3: 'topic' }) });
+    commit(dir, 'main edits the same line', { f: lines({ 3: 'main' }) });
+    git(dir, 'switch', '-q', 'develop');
+    squash(dir, 'topic');
+    clock += 60;
+    git(dir, 'revert', '--no-edit', 'HEAD');
+    git(dir, 'switch', '-q', 'main');
+    expect(await finished(dir)).toEqual([]);
+  });
+
   it('looks at develop too, and leaves everything out when git cannot tell', async () => {
     const dir = initRepo();
     git(dir, 'switch', '-q', '-c', 'develop');
@@ -165,6 +196,30 @@ describe('conflicts between branches', () => {
       ],
     ]);
     expect(new Set(found.map((finding) => finding.sev))).toEqual(new Set(['info']));
+  });
+
+  it('names both branches of a pair when both are yours', async () => {
+    const dir = initRepo();
+    for (const name of ['one', 'two', 'three']) branch(dir, name, { f: lines({ 3: name }) });
+    const found = (await scan(dir)).filter((finding) => finding.rule === 'branches-conflict');
+    expect(found.map(({ untrusted }) => [untrusted.branch, [...untrusted.conflicts_with].sort()]).sort()).toEqual([
+      ['one', ['three', 'two']],
+      ['three', ['one', 'two']],
+      ['two', ['one', 'three']],
+    ]);
+  });
+
+  it('still checks a hotfix against the default branch when it is only on develop', async () => {
+    const dir = initRepo();
+    git(dir, 'branch', 'develop');
+    branch(dir, 'feat/x', { new: '1' });
+    branch(dir, 'hotfix/1', { g: 'hotfix\n' });
+    commit(dir, 'main edits', { g: 'main\n' });
+    git(dir, 'switch', '-q', 'develop');
+    commit(dir, 'develop moved', { h: '1' });
+    squash(dir, 'hotfix/1');
+    const found = (await scan(dir)).filter((finding) => finding.rule === 'conflict-forecast');
+    expect(found.map((finding) => finding.untrusted.branch)).toContain('hotfix/1');
   });
 
   it('says nothing about a branch that already arrived', async () => {

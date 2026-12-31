@@ -101,6 +101,23 @@ describe('secrets in the history', () => {
     expect(found.map((finding) => finding.untrusted.path)).toEqual(['.env']);
   });
 
+  it('finds a file that a merge itself added', async () => {
+    const dir = initRepo();
+    commit(dir, 'start', { f: 'one\n' });
+    git(dir, 'switch', '-q', '-c', 'side');
+    git(dir, 'switch', '-q', '-c', 'topic');
+    commit(dir, 'topic', { g: '1' });
+    git(dir, 'switch', '-q', 'side');
+    commit(dir, 'side', { h: '1' });
+    git(dir, 'merge', '-q', '--no-commit', '--no-ff', 'topic');
+    const merge = commit(dir, 'merge', { '.env': 'PASSWORD=x' });
+    git(dir, 'switch', '-q', 'main');
+    const found = await scan(dir, 'secret-in-history');
+    expect(found.map(({ untrusted, evidence }) => [untrusted.path, evidence[0].sha])).toEqual([
+      ['.env', merge.slice(0, 8)],
+    ]);
+  });
+
   it('leaves a file that is still there to the check of the current files', async () => {
     const dir = initRepo();
     commit(dir, 'start', { '.env': 'A=1' });
@@ -397,6 +414,36 @@ describe('merges that lost changes', () => {
     expect(skipped).toEqual([]);
   });
 
+  it('keeps merges apart whose folders have different attributes', async () => {
+    const dir = initRepo();
+    commit(dir, 'start', { 'sub/f': 'one\n', g: '1\n' });
+    git(dir, 'switch', '-q', '-c', 'topic');
+    commit(dir, 'topic', { 'sub/f': 'topic\n' });
+    git(dir, 'switch', '-q', 'main');
+    commit(dir, 'main', { 'sub/f': 'main\n' });
+    git(dir, 'switch', '-q', '-c', 'other', 'main~1');
+    commit(dir, 'attributes', { 'sub/.gitattributes': 'f merge=union\n', 'sub/f': 'other\n' });
+    for (const target of ['main', 'other']) {
+      git(dir, 'switch', '-q', target);
+      try {
+        git(dir, 'merge', '-q', '--no-commit', 'topic');
+      } catch {
+        // The conflict is settled below.
+      }
+      commit(dir, `Merge topic into ${target}`, { 'sub/f': `${target}\n`, extra: '1' });
+    }
+    const snapshot = await collectRepoSnapshot(dir);
+    const all = (await findLostChanges(snapshot)).findings.map((finding) => finding.id).sort();
+    const merges = snapshot.commits.filter((item) => item.parents.length === 2);
+    const alone = [];
+    for (const merge of merges) {
+      const commits = snapshot.commits.filter((item) => item === merge || item.parents.length < 2);
+      alone.push(...(await findLostChanges({ ...snapshot, commits })).findings.map((finding) => finding.id));
+    }
+    expect(merges).toHaveLength(2);
+    expect(all).toEqual(alone.sort());
+  });
+
   it('reads the output of git for many merges at once', () => {
     const [a, b, c] = ['a', 'b', 'c'].map((letter) => letter.repeat(40));
     expect(parseMerges(`1\0${a}\0\0` + `0\0${b}\0f\x00g\0\0` + `1\0${c}\0\0`)).toEqual([
@@ -454,6 +501,22 @@ describe('merges that kept nothing of the other side', () => {
     expect(await severities(await emptied({ f: 'topic\n' }, { f: 'main\n' }))).toEqual(['warn']);
   });
 
+  it('warns when the change had arrived before but was reverted', async () => {
+    const dir = initRepo();
+    commit(dir, 'start', { f: 'one\n' });
+    git(dir, 'switch', '-q', '-c', 'topic');
+    commit(dir, 'topic', { f: 'one\ntwo\n' });
+    git(dir, 'switch', '-q', 'main');
+    clock += 60;
+    git(dir, 'cherry-pick', 'topic');
+    commit(dir, 'main moved', { g: '1' });
+    clock += 60;
+    git(dir, 'revert', '--no-edit', 'HEAD~1');
+    clock += 60;
+    git(dir, 'merge', '-q', '-s', 'ours', '-m', 'Merge topic', 'topic');
+    expect(await severities(dir)).toEqual(['warn']);
+  });
+
   it('only mentions lock files and changes of an older release line', async () => {
     const attributes = 'package-lock.json -diff -merge\n';
     const lock = (n: number) => ({ 'package-lock.json': `{ "v": ${n} }\n`, '.gitattributes': attributes });
@@ -490,11 +553,13 @@ describe('key files', () => {
       'old.key': pem('PUBLIC KEY'),
       'old-secret.key': pem('EC PRIVATE KEY'),
       '.env': pem('PUBLIC KEY'),
+      // Put together here, so that no scanner takes this file for a leak.
+      'mixed.pem': `${pem('CERTIFICATE')}token: ghp_${'q7Rt2Kd9Wm4Z'.repeat(3)}\n`,
     });
     rmSync(join(dir, 'old.key'));
     rmSync(join(dir, 'old-secret.key'));
     commit(dir, 'later', { 'was.pem': pem('CERTIFICATE') });
-    expect(await paths(dir, 'secret-like-path')).toEqual(['.env', 'both.pem', 'odd.key', 'was.pem']);
+    expect(await paths(dir, 'secret-like-path')).toEqual(['.env', 'both.pem', 'mixed.pem', 'odd.key', 'was.pem']);
     expect(await paths(dir, 'secret-in-history')).toEqual(['old-secret.key']);
   });
 });

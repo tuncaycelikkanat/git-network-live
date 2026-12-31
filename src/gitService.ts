@@ -677,6 +677,13 @@ export async function getCompareFiles(repoPath: string, a: string, b: string): P
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
 
+/** All file names of a revision. */
+export async function listFiles(repoPath: string, revision: string): Promise<string[]> {
+  if (!SHA_RE.test(revision)) return [];
+  const args = ['ls-tree', '-r', '-z', '--name-only', '--full-tree', '--end-of-options', revision];
+  return (await execGit(repoPath, args)).split('\0').filter(Boolean);
+}
+
 export async function showFileContent(repoPath: string, revision: string, path: string): Promise<string> {
   if (!revision) return '';
   if (!SHA_RE.test(revision)) return '';

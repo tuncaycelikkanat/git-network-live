@@ -176,10 +176,12 @@ export function App() {
     () => plainLayout && styleLayout(plainLayout, graphStyle, { showTags, measure: measureText }),
     [plainLayout, graphStyle, showTags],
   );
-  const commitSizes = useCommitSizes(
+  const [pendingExport, setPendingExport] = useState<'svg' | 'png' | null>(null);
+  const needsSizes = styleSpec(graphStyle).sizes === true;
+  const { sizes: commitSizes, complete: sizesComplete } = useCommitSizes(
     host,
     loadedCommits,
-    networkVisible && styleSpec(graphStyle).sizes === true,
+    needsSizes && (networkVisible || pendingExport !== null),
     // A full load can drop a request that is still running, so it starts over as well.
     `${repo.currentRepo}\n${repo.loads}`,
   );
@@ -197,6 +199,17 @@ export function App() {
     },
     onError: (message) => showToast(message, 'error'),
   });
+  // The picture shows how big each commit is, so it waits until all of them are counted.
+  const mayExport = !needsSizes || sizesComplete;
+  useEffect(() => {
+    if (!pendingExport || !mayExport) return;
+    setPendingExport(null);
+    void exportNetwork(pendingExport);
+  }, [pendingExport, mayExport, exportNetwork]);
+  const startExport = (format: 'svg' | 'png') => {
+    if (!mayExport) showToast('Counting changed lines for the picture…');
+    setPendingExport(format);
+  };
 
   // ---------- details and health ----------
 
@@ -288,8 +301,8 @@ export function App() {
     const wanted = new Set(identities);
     const keys = new Set(
       knownCommits
-        .filter(({ authorName, authorEmail }) =>
-          wanted.has(authorEmail ? `${authorName} <${authorEmail}>` : authorName),
+        .filter(({ identity, authorName, authorEmail }) =>
+          wanted.has(identity ?? (authorEmail ? `${authorName} <${authorEmail}>` : authorName)),
         )
         .map((commit) => commit.authorKey),
     );
@@ -653,8 +666,8 @@ export function App() {
         settingsOpen={panel === 'settings'}
         onToggleSettings={() => setPanel(panel === 'settings' ? null : 'settings')}
         onShowWorking={openWorking}
-        onExportSvg={() => void exportNetwork('svg')}
-        onExportPng={() => void exportNetwork('png')}
+        onExportSvg={() => startExport('svg')}
+        onExportPng={() => startExport('png')}
         fullscreen={fullscreen}
         onToggleFullscreen={toggleFullscreen}
         onShowShortcuts={() => setHelpOpen(true)}

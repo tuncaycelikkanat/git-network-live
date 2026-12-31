@@ -14,6 +14,7 @@ import {
 } from './findings';
 import { GitError, runGit, type GitRunOptions } from './gitRunner';
 import type { RawCommit } from './gitService';
+import { findSecretsInText } from './secretContent';
 import { classifySecretPath, isPublicKeyText, mayBePublicKey } from './secretPaths';
 
 interface ScanResult {
@@ -40,6 +41,8 @@ const RANK = { error: 0, warn: 1, info: 2 };
 const MAX_KEY_FILES = 100;
 const MAX_KEY_VERSIONS = 300;
 const MAX_KEY_BYTES = 256 * 1024;
+/** With more of them, merges are repeated one by one. */
+const MAX_ATTRIBUTE_FILES = 100;
 
 function execHistoryGit(cwd: string, args: string[], options: GitRunOptions): Promise<string> {
   if (!HISTORY_ALLOWLIST.has(args.find((arg) => !arg.startsWith('-')) ?? '')) {
@@ -66,12 +69,13 @@ export function parsePathHistory(output: string, wanted: (path: string) => boole
       sha = token.slice(1);
       continue;
     }
-    if (token !== 'A' && token !== 'D') continue;
+    // A merge has one letter for each parent.
+    if (!/^[A-Z]+$/.test(token)) continue;
     // A path always follows its status, so a file name can never be taken for a commit or a status.
     const path = tokens[(i += 1)];
-    if (!path || !wanted(path)) continue;
+    if (!path || !/^(?:A+|D+)$/.test(token) || !wanted(path)) continue;
     const known = paths.get(path);
-    if (token === 'A') paths.set(path, { ...known, added: sha });
+    if (token[0] === 'A') paths.set(path, { ...known, added: sha });
     else if (!known) paths.set(path, { added: sha, removed: sha });
     else known.removed ??= sha;
   }
@@ -120,7 +124,7 @@ export async function findPublicKeyFiles(
     const text = await execHistoryGit(repoRoot, ['cat-file', 'blob', blob], { ...git, maxBuffer: MAX_KEY_BYTES }).catch(
       () => '',
     );
-    if (isPublicKeyText(text)) shareable.add(blob);
+    if (isPublicKeyText(text) && findSecretsInText(text).length === 0) shareable.add(blob);
   });
   return new Set(
     wanted.filter((path) => {
@@ -140,7 +144,8 @@ export async function findSecretsInHistory(
   let history: Map<string, PathHistory>;
   try {
     // Every ref and HEAD, which may be on no branch. The stash never leaves this computer.
-    const args = ['log', '--exclude=refs/stash', '--all', '--diff-filter=AD', '--no-renames', '--name-status'];
+    // `-c` adds what a merge itself added or removed, for example while a conflict was resolved.
+    const args = ['log', '--exclude=refs/stash', '--all', '-c', '--diff-filter=AD', '--no-renames', '--name-status'];
     const output = await execHistoryGit(
       snapshot.repoRoot,
       [...args, '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '-z', '--format=%x01%H'],
@@ -372,14 +377,20 @@ class MergeReplay {
    * Repeats many merges in few processes, which is far faster than one at a time. Merges that git cannot repeat this way
    * are left out.
    */
-  async repeatAll(merges: RawCommit[], treeOf: (sha: string) => string | undefined): Promise<Map<string, Repeated>> {
+  async repeatAll(
+    merges: RawCommit[],
+    places: string[],
+    treeOf: (sha: string) => string | undefined,
+  ): Promise<Map<string, Repeated>> {
     const repeated = new Map<string, Repeated>();
     // The attributes of the target branch count, and one process can only read them from one place.
-    const heads = merges.map((merge) => `${merge.parents[0]}:.gitattributes\n`).join('');
+    if (places.length > MAX_ATTRIBUTE_FILES) return repeated;
+    const heads = merges.flatMap((merge) => places.map((place) => `${merge.parents[0]}:${place}\n`)).join('');
     const attributes = (await this.git(['cat-file', '--batch-check'], {}, heads)).split('\n');
     const groups = new Map<string, RawCommit[]>();
     merges.forEach((merge, i) => {
-      const key = attributes[i].endsWith(' missing') ? '' : attributes[i];
+      const own = attributes.slice(i * places.length, (i + 1) * places.length);
+      const key = own.map((line) => (line.endsWith(' missing') ? '' : line)).join('\n');
       groups.set(key, [...(groups.get(key) ?? []), merge]);
     });
     for (const group of groups.values()) {
@@ -411,6 +422,16 @@ class MergeReplay {
       }
     }
     return repeated;
+  }
+
+  /** Every place that ever had attributes in the history of the target branches. */
+  async attributeFiles(merges: RawCommit[]): Promise<string[]> {
+    const heads = merges.map((merge) => `${merge.parents[0]}\n`).join('');
+    const args = ['log', '--stdin', '-m', '--diff-filter=A', '--no-renames', '--name-only', '--format=', '-z'];
+    const output = await this.git([...args, '--', '.gitattributes', ':(glob)**/.gitattributes'], {}, heads);
+    const found = new Set(output.split('\0').map((path) => path.replace(/^\n/, '')));
+    // A name with a line break cannot be asked for in a list.
+    return Array.from(found).filter((path) => path && !path.includes('\n'));
   }
 
   /** Repeats merges whose target branches have the same attributes, because one process reads them only once. */
@@ -730,6 +751,7 @@ export async function findLostChanges(
           },
         });
       };
+      let places: Promise<string[]> | undefined;
       const batches: RawCommit[][] = [];
       for (let i = 0; i < merges.length; i += MERGES_PER_BATCH) batches.push(merges.slice(i, i + MERGES_PER_BATCH));
       await eachInParallel(batches, async (batch) => {
@@ -738,8 +760,8 @@ export async function findLostChanges(
           return;
         }
         // One merge that git refuses stops the whole batch; its merges are then repeated one by one.
-        const repeated = await replay
-          .repeatAll(batch, (sha) => bySha.get(sha)?.tree)
+        const repeated = await (places ??= replay.attributeFiles(merges))
+          .then((found) => replay.repeatAll(batch, found, (sha) => bySha.get(sha)?.tree))
           .catch((error: unknown) => {
             if (error instanceof GitError && error.cause === 'cancelled') throw error;
             return new Map<string, Repeated>();
@@ -776,13 +798,14 @@ export async function analyzeRepository(
   if (snapshot.shallow || merges.length === 0) return analyzeSnapshot(snapshot);
   const tips = tipsByMerge(snapshot, merges, new Map(snapshot.commits.map((commit) => [commit.sha, commit])));
   const harmlessMerges = new Set<string>();
+  const lossyMerges = new Set<string>();
   const keyOf = (merge: RawCommit) => [snapshot.repoRoot, merge.sha, ...tips.get(merge.sha)!].join('\n');
   const open = merges.filter((merge) => {
     const known = knownMerges.get(keyOf(merge));
-    if (known) harmlessMerges.add(merge.sha);
+    if (known !== undefined) (known ? harmlessMerges : lossyMerges).add(merge.sha);
     return known === undefined;
   });
-  if (open.length === 0) return analyzeSnapshot({ ...snapshot, harmlessMerges });
+  if (open.length === 0) return analyzeSnapshot({ ...snapshot, harmlessMerges, lossyMerges });
   if (knownMerges.size > MAX_KNOWN_MERGES) knownMerges.clear();
   const deadline = Date.now() + EMPTIED_BUDGET_MS;
   await withIsolatedRepo(snapshot.repoRoot, merges[0].sha.length === 64, git, async (dir, options) => {
@@ -792,8 +815,8 @@ export async function analyzeRepository(
       const harmless = await replay.isHarmless(merge, tips.get(merge.sha)!).catch(() => null);
       if (harmless === null) return;
       knownMerges.set(keyOf(merge), harmless);
-      if (harmless) harmlessMerges.add(merge.sha);
+      (harmless ? harmlessMerges : lossyMerges).add(merge.sha);
     });
   }).catch(() => undefined);
-  return analyzeSnapshot({ ...snapshot, harmlessMerges });
+  return analyzeSnapshot({ ...snapshot, harmlessMerges, lossyMerges });
 }

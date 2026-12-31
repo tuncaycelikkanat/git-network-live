@@ -425,6 +425,7 @@ async function planCleanup(repo: string): Promise<Plan | null> {
   const reasons = {
     merged: `Merged into ${target}`,
     integrated: `Squash-merged or rebased: the same content is on ${target}`,
+    arrived: `Check first. Its changes were on ${target}, but the same lines changed again or were removed since`,
     gone: 'Not merged. Its upstream branch was deleted',
   };
   const chosen = await vscode.window.showQuickPick(
@@ -432,7 +433,7 @@ async function planCleanup(repo: string): Promise<Plan | null> {
       label: label(item.name),
       description: short(item.sha),
       detail: reasons[item.reason],
-      picked: item.reason !== 'gone',
+      picked: item.reason === 'merged' || item.reason === 'integrated',
       item,
     })),
     { title: 'Delete local branches', canPickMany: true, ignoreFocusOut: true },
@@ -440,11 +441,14 @@ async function planCleanup(repo: string): Promise<Plan | null> {
   if (!chosen?.length) return null;
   const branches = chosen.map((entry) => entry.item);
   const unmerged = branches.filter((item) => item.reason === 'gone').length;
+  const changed = branches.filter((item) => item.reason === 'arrived').length;
   const agreed = await confirm(
     `Delete ${branches.length} local ${branches.length === 1 ? 'branch' : 'branches'}?`,
-    unmerged > 0
-      ? `${unmerged} of them ${unmerged === 1 ? 'is' : 'are'} not merged. Remote branches are not touched.`
-      : 'Remote branches are not touched.',
+    [
+      ...(unmerged > 0 ? [`${unmerged} of them ${unmerged === 1 ? 'is' : 'are'} not merged.`] : []),
+      ...(changed > 0 ? [`For ${changed} of them it is not certain that ${target} still has the changes.`] : []),
+      'Remote branches are not touched.',
+    ].join(' '),
     'Delete',
   );
   if (!agreed) return null;

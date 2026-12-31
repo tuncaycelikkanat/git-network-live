@@ -23,7 +23,7 @@ All notable changes to **Git Network Live** are documented here.
 - **Secrets in the history:** the deep scan also finds files that look like secrets in old commits and on other branches, and says whether they were pushed.
 - **Keys inside files:** the deep scan finds private keys and tokens of well-known services in files with ordinary names. It never shows the key itself.
 - **Open branches that conflict with each other:** the deep scan compares your unmerged branches with each other and with those that others are working on. Where `develop` is in use, feature branches are compared with it instead of the default branch.
-- **Squash merges after the target moved:** branches that were squash-merged or rebased are recognized even when other work landed in between. A branch whose changes were reverted no longer counts as finished in the cleanup list.
+- **Squash merges after the target moved:** branches that were squash-merged or rebased are recognized even when other work landed in between. A branch whose changes were reverted no longer counts as finished in the cleanup list. One whose changes may be gone again is listed, but not selected for deletion.
 - **See what a finding is about:** every branch in the health panel has a button that shows it in the graph, and every file one that opens it, a key on its line. People with several identities can be shown by their commits.
 - **Health and settings open at the side** in narrow windows too, so the graph stays in view.
 - **Merges that lost changes:** the deep scan repeats old merges in a temporary place and reports those that threw away changes git would have kept.
@@ -37,7 +37,7 @@ All notable changes to **Git Network Live** are documented here.
 
 ### Changed
 
-- **Fewer color themes:** Tokyo Night, Catppuccin Mocha, Nord, Gruvbox Dark and Solarized Light are gone. A setting that names one of them now follows the VS Code theme, which gives the same colors if you use that theme in the editor.
+- **Fewer color themes:** Tokyo Night, Catppuccin Mocha, Nord, Gruvbox Dark and Solarized Light are gone. A setting that names one of them now counts as Auto, which picks a light or dark palette to match VS Code.
 - The toolbar is ordered in three groups: repository and sync, search with its filters, and views. Pull and Push show how many commits are waiting.
 - Branch names take the color of their line, and the commit list shows author initials.
 - The graph no longer opens on startup and no longer fetches in the background by default. Turn these on with `gitNetworkLive.autoOpen` and `gitNetworkLive.autoFetchIntervalSeconds`.

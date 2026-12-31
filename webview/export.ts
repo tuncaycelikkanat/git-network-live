@@ -18,11 +18,13 @@ import {
   distantStreams,
   edgePainter,
   isCute,
+  labelClass,
   namesBelow,
   nodeArt,
   placeUprightLabels,
   styleSpec,
   UPRIGHT_WIDTH,
+  uprightExtent,
   usesUprightLabels,
   type GraphStyleId,
   type Mark,
@@ -171,7 +173,10 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   );
   const width = Math.ceil(graphRight + offsetX + 16);
   const legendHeight = layout.mode === 'branch' ? layout.lanes.length * 28 + 24 : 0;
-  const graphHeight = Math.max(Math.ceil(layout.height * k), legendHeight);
+  // The layout leaves room for upright names, but they are measured in another way here.
+  const extent = uprightExtent(upright);
+  const above = Math.ceil(-extent.top);
+  const graphHeight = above + Math.max(Math.ceil(Math.max(layout.height * k, extent.bottom)), legendHeight);
   const height = graphHeight + AXIS_HEIGHT;
 
   const bands =
@@ -239,11 +244,13 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
 
   const chipHeight = labelHeight(k);
   const chipRadius = isCute(id) ? chipHeight / 2 : 4;
+  const plainNames = labelClass(id) === 'has-plain-names';
   const chipColors = (chip: RefChip, color: string, plain = false) => {
     if (chip.current) return { fill: palette.fgStrong, border: palette.fgStrong, fg: palette.bg };
     if (chip.kind === 'tag') return { fill: palette.tagBg, border: palette.tagStroke, fg: palette.tagFg };
-    if (plain) return { fill: palette.bg, border: 'none', fg: palette.muted };
     const remote = chip.kind === 'remote';
+    if (plain || plainNames)
+      return { fill: palette.bg, border: 'none', fg: plain || remote ? palette.muted : palette.fgStrong };
     return {
       fill: mixColors(color, palette.bg, remote ? 0.06 : 0.16),
       border: mixColors(color, palette.bg, remote ? 0.35 : 0.6),
@@ -330,7 +337,7 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     : layout.gaps
         .map((gap) => {
           const x = Math.round(((gap.minX + gap.maxX) / 2) * k) + 0.5;
-          return line(x, 0, x, graphHeight, palette.border, ' stroke-dasharray="3 3"');
+          return line(x, -above, x, graphHeight - above, palette.border, ' stroke-dasharray="3 3"');
         })
         .join('');
   const axis = buildTimeAxis(layout, k)
@@ -356,8 +363,8 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   ${line(0, AXIS_HEIGHT, width, AXIS_HEIGHT, palette.border)}
   ${line(EXPORT_LANE_MARGIN - 12, 0, EXPORT_LANE_MARGIN - 12, height, palette.border)}
   <g transform="translate(${offsetX} 0)">${axis}</g>
-  <g transform="translate(0 ${AXIS_HEIGHT})">${legend}</g>
-  <g transform="translate(${offsetX} ${AXIS_HEIGHT})">
+  <g transform="translate(0 ${AXIS_HEIGHT + above})">${legend}</g>
+  <g transform="translate(${offsetX} ${AXIS_HEIGHT + above})">
     ${bands}
     ${breaks}
     ${edgeMarkup}

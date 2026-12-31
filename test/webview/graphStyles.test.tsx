@@ -169,6 +169,48 @@ describe('graph styles', () => {
     for (const { more } of labels) if (more) expect(more.y + 6).toBeLessThanOrEqual(layout.height);
   });
 
+  it('leaves room for upright names at every zoom that shows them, also in the picture', () => {
+    const long = commits.map((item) =>
+      item.sha === sha('a4') ? { ...item, refs: [`feature/${'long-'.repeat(12)}`] } : item,
+    );
+    const layout = styleLayout(buildGraphLayout(long, { layoutMode: 'branch', minSlotPx: 40 }), 'classic');
+    for (const k of [1, 0.85, 0.75]) {
+      for (const { chips } of placeUprightLabels(layout, { k })) {
+        for (const { y, length } of chips) {
+          expect(y).toBeGreaterThanOrEqual(0);
+          expect(y + length).toBeLessThanOrEqual(layout.height * k);
+        }
+      }
+    }
+  });
+
+  it('keeps a short branch name, and the current branch even without room for it', () => {
+    const named = (name: string) =>
+      commits.map((item) =>
+        item.sha === sha('b2') ? { ...item, refs: [name], refKinds: { [name]: 'local' as const } } : item,
+      );
+    const shown = (name: string, k = 1) => {
+      const layout = styleLayout(buildGraphLayout(named(name), { layoutMode: 'branch', minSlotPx: 40 }), 'river');
+      const labels = placeRefLabels(layout, { k, headSha: sha('b2'), currentBranch: name });
+      return namesBelow(layout, labels, { k }).flatMap((label) => label.chips.filter((chip) => chip.current));
+    };
+    expect(shown('fix')).toMatchObject([{ text: 'fix' }]);
+    expect(shown('w'.repeat(90), 0.5)).toHaveLength(1);
+  });
+
+  it('gives branch names in the picture no boxes where the canvas has none', () => {
+    const rects = (id: GraphStyleId) =>
+      Array.from(
+        new DOMParser()
+          .parseFromString(buildSvg(styleLayout(base, id), { graphStyle: id }), 'image/svg+xml')
+          .querySelectorAll('title'),
+      )
+        .filter((title) => title.textContent === 'wip')
+        .map((title) => title.nextElementSibling?.getAttribute('stroke'));
+    expect(rects('metro')).toEqual(['none']);
+    expect(rects('hearts')[0]).toMatch(/^#/);
+  });
+
   it('lets a finished branch flow out of the main stream and back, with its name below', () => {
     const layout = styleLayout(base, 'river');
     const container = draw('river', 1);

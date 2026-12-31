@@ -35,6 +35,8 @@ export interface Commit {
   authorKey: string;
   authorName: string;
   authorEmail: string;
+  /** The author as findings name them, when that is not the name and address above. */
+  identity?: string;
   authorColor: string;
   authorColorLight: string;
   date: number;
@@ -139,7 +141,7 @@ export type HostToWebview =
   /** Predicted result of merging each local branch into `base`. Keys are branch names. */
   | { type: 'forecast'; base: string; results: Record<string, BranchForecast> }
   /** Changed lines of each commit. Commits that could not be counted are missing. */
-  | { type: 'commitSizes'; sizes: Record<string, LineCounts> }
+  | { type: 'commitSizes'; sizes: Record<string, LineCounts>; /** The last request was dropped. */ interrupted?: true }
   | { type: 'repos'; repos: RepoChoice[]; current: string }
   | { type: 'loadError'; message: string }
   | {

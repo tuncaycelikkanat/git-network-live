@@ -1,5 +1,5 @@
 import { ACTIVE_MS, openBranches, withIntegration } from './branchIntegration';
-import { forecastMerges, type MergePair } from './conflictForecast';
+import { forecastMerges, type MergeForecast, type MergePair } from './conflictForecast';
 import {
   detectProfile,
   developRef,
@@ -7,6 +7,7 @@ import {
   sanitizeUntrusted,
   stableFindingId,
   type Finding,
+  type RefSnapshot,
   type RepoSnapshot,
   type SkippedRule,
 } from './findings';
@@ -252,6 +253,15 @@ function describeSecrets(path: string, sha: string, secrets: ContentSecret[]): F
   }));
 }
 
+/** Why merges could not be tried. Branches without a common history cannot be merged at all, which is not a failure. */
+function failuresOf(forecasts: Iterable<MergeForecast>): Set<string> {
+  const failures = new Set<string>();
+  for (const { status, reason } of forecasts) {
+    if (status === 'unknown' && reason !== 'unrelated_histories') failures.add(reason ?? 'merge_tree_failed');
+  }
+  return failures;
+}
+
 /** Pairs of unmerged branches that conflict with each other. At least one is local, so it is about your own work. */
 async function findConflictingBranches(
   snapshot: RepoSnapshot,
@@ -266,26 +276,29 @@ async function findConflictingBranches(
     all.length > compared.length
       ? [{ rule: 'branches-conflict:overflow', why: `capped_at_${MAX_COMPARED_BRANCHES}` }]
       : [];
-  const pairs: Array<MergePair & { branch: string; other: string }> = [];
+  const pairs: Array<MergePair & { branches: [RefSnapshot, RefSnapshot] }> = [];
   compared.forEach((a, i) => {
     if (a.kind !== 'local') return;
     for (const b of compared.slice(i + 1)) {
       if (a.sha === b.sha) continue;
-      pairs.push({ key: `${a.name}\0${b.name}`, ours: a.sha, theirs: b.sha, branch: a.name, other: b.name });
+      pairs.push({ key: `${a.sha} ${b.sha}`, ours: a.sha, theirs: b.sha, branches: [a, b] });
     }
   });
   const forecasts = await forecastMerges(snapshot.repoRoot, pairs, git);
+  for (const why of failuresOf(forecasts.values())) skipped.push({ rule: 'branches-conflict', why });
   const findings: Finding[] = [];
   // One entry for each branch instead of one for each pair, which with many branches nobody would read.
   for (const branch of compared) {
+    if (branch.kind !== 'local') continue;
     const others: string[] = [];
     const files = new Set<string>();
     for (const pair of pairs) {
-      const forecast = pair.branch === branch.name ? forecasts.get(pair.key) : undefined;
+      if (!pair.branches.includes(branch)) continue;
+      const forecast = forecasts.get(pair.key);
       const conflicts =
         forecast?.status === 'conflict' ? forecast.files.filter((path) => !isRoutineConflict(path)) : [];
       if (conflicts.length === 0) continue;
-      others.push(pair.other);
+      others.push(pair.branches.find((other) => other !== branch)!.name);
       for (const path of conflicts) files.add(path);
     }
     if (others.length === 0) continue;
@@ -372,6 +385,12 @@ export async function runDeepScan(
     const isForDefault = !develop || branch.name === 'develop' || /^(?:hotfix|release)s?\//.test(branch.name);
     return isForDefault ? { name: snapshot.defaultBranch!, sha: defaultSha } : develop;
   };
+  /** Its changes arrived already, so nobody will merge it. A hotfix that is only on develop still has to be. */
+  const isDone = (branch: { name: string; sha: string }) => {
+    const integration = snapshot.integrated?.get(branch.sha);
+    if (!integration) return false;
+    return integration.into === 'default' || integration.inBoth === true || baseOf(branch) === develop;
+  };
   const maxBranches = Math.max(1, options.maxConflictBranches ?? MAX_CONFLICT_BRANCHES);
   const allCandidates = snapshot.refs
     .filter(
@@ -380,8 +399,7 @@ export async function runDeepScan(
         r.name !== snapshot.defaultBranch &&
         SHA_RE.test(r.sha) &&
         r.sha !== defaultSha &&
-        // Its changes arrived already, so nobody will merge it.
-        !snapshot.integrated?.has(r.sha),
+        !isDone(r),
     )
     .sort((a, b) => b.committerDate - a.committerDate);
   const candidates = allCandidates.slice(0, maxBranches);
@@ -399,12 +417,8 @@ export async function runDeepScan(
   ]);
   findings.push(...between.findings);
   skipped.push(...between.skipped);
-  const failures = new Set<string>();
   for (const branch of candidates) {
     const forecast = forecasts.get(branch.name);
-    if (forecast?.status === 'unknown' && forecast.reason !== 'unrelated_histories') {
-      failures.add(forecast.reason ?? 'merge_tree_failed');
-    }
     if (forecast?.status !== 'conflict') continue;
     const base = baseOf(branch).name;
     findings.push({
@@ -426,7 +440,7 @@ export async function runDeepScan(
       },
     });
   }
-  for (const why of failures) skipped.push({ rule: 'conflict-forecast', why });
+  for (const why of failuresOf(forecasts.values())) skipped.push({ rule: 'conflict-forecast', why });
 
   return { findings, skipped };
 }

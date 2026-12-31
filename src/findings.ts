@@ -99,14 +99,18 @@ export interface RepoSnapshot {
   aheadBehindSupported?: boolean;
   /** Merges that kept nothing of the other side, but of which git found that nothing is missing. */
   harmlessMerges?: ReadonlySet<string>;
+  /** Merges that kept nothing of the other side, and of which git found that something is missing. */
+  lossyMerges?: ReadonlySet<string>;
   /** Unmerged branch tips of which git found that all their changes arrived in another way, such as a squash merge. */
   integrated?: ReadonlyMap<string, Integration>;
-  /** Branch tips of which git found that merging them would still change something, for example after a revert. */
+  /** Branch tips that arrived nowhere and would still change something when merged, for example after a revert. */
   unfinished?: ReadonlySet<string>;
 }
 
 export interface Integration {
   into: 'default' | 'develop';
+  /** The changes arrived in the other one as well. */
+  inBoth?: true;
   /** Where the changes arrived, when later commits changed the same lines again. */
   commit?: string;
 }
@@ -220,6 +224,10 @@ export function sanitizeUntrusted(value: string, maxLen = 80): string {
 
 /** Paths get more room, because a shortened one cannot be opened. */
 export const sanitizePath = (path: string): string => sanitizeUntrusted(path, 240);
+
+/** How findings name a person. Commits are matched with it, so both have to use it. */
+export const describeIdentity = (name: string, email: string): string =>
+  sanitizeUntrusted(email ? `${name} <${email}>` : name, 100);
 
 export function stableFindingId(rule: RuleId, keys: string[]): string {
   const normalized = JSON.stringify([...keys].sort());
@@ -366,7 +374,10 @@ function checkEmptyCommits(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>
 
 const MAX_MERGE_ANCESTORS = 500;
 
-/** Whether the tip of every merged branch looks like an earlier state of this one, so nothing could be lost. */
+/**
+ * Whether the tip of every merged branch looks like an earlier state of this one. Then most likely nothing was lost, unless
+ * that state was reverted in between.
+ */
 function broughtNothingNew(merge: RawCommit, bySha: Map<string, RawCommit>): boolean {
   const wanted = new Set(merge.parents.slice(1).map((sha) => bySha.get(sha)?.tree));
   if (wanted.has(undefined)) return false;
@@ -382,16 +393,15 @@ function broughtNothingNew(merge: RawCommit, bySha: Map<string, RawCommit>): boo
   return wanted.size === 0;
 }
 
-/** Merges whose result is exactly their first parent, and for which the commits alone do not explain why. */
+/** Merges whose result is exactly their first parent. Those for which the commits alone do not explain why come first. */
 export function findEmptiedMerges(snapshot: RepoSnapshot): RawCommit[] {
   const bySha = new Map(snapshot.commits.map((commit) => [commit.sha, commit]));
-  return snapshot.commits.filter(
+  const emptied = snapshot.commits.filter(
     (commit) =>
-      commit.parents.length === 2 &&
-      commit.tree !== undefined &&
-      commit.tree === bySha.get(commit.parents[0])?.tree &&
-      !broughtNothingNew(commit, bySha),
+      commit.parents.length === 2 && commit.tree !== undefined && commit.tree === bySha.get(commit.parents[0])?.tree,
   );
+  const explained = new Set(emptied.filter((commit) => broughtNothingNew(commit, bySha)));
+  return [...emptied.filter((commit) => !explained.has(commit)), ...explained];
 }
 
 const MERGED_BRANCH_RE =
@@ -423,7 +433,9 @@ function checkNoopMerges(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>):
     const firstParent = bySha.get(commit.parents[0]);
     if (!firstParent?.tree) continue;
     if (commit.tree === firstParent.tree) {
-      const harmless = snapshot.harmlessMerges?.has(commit.sha) || broughtNothingNew(commit, bySha);
+      const harmless =
+        snapshot.harmlessMerges?.has(commit.sha) ||
+        (!snapshot.lossyMerges?.has(commit.sha) && broughtNothingNew(commit, bySha));
       const upMerge = !harmless && isUpMerge(commit.subject);
       findings.push({
         id: stableFindingId('noop-merge', [commit.sha]),
@@ -564,13 +576,7 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
     const names = Array.from(new Set(indices.map((idx) => sanitizeUntrusted(pairs[idx].name))))
       .sort()
       .slice(0, 8);
-    const identities = Array.from(
-      new Set(
-        indices.map((idx) =>
-          sanitizeUntrusted(pairs[idx].email ? `${pairs[idx].name} <${pairs[idx].email}>` : pairs[idx].name, 100),
-        ),
-      ),
-    )
+    const identities = Array.from(new Set(indices.map((idx) => describeIdentity(pairs[idx].name, pairs[idx].email))))
       .sort()
       .slice(0, 8);
 
@@ -683,8 +689,8 @@ export function integrationTarget(snapshot: RepoSnapshot): string {
 function checkBranchIntegration(
   snapshot: RepoSnapshot,
   bySha: Map<string, RawCommit>,
-): { findings: Finding[]; skipped: SkippedRule[]; reasons: Map<string, 'merged' | 'integrated'> } {
-  const reasons = new Map<string, 'merged' | 'integrated'>();
+): { findings: Finding[]; skipped: SkippedRule[]; reasons: Map<string, FinishedReason> } {
+  const reasons = new Map<string, FinishedReason>();
   if (!snapshot.defaultBranch) return { findings: [], skipped: [], reasons };
   const defaultRef =
     snapshot.refs.find((r) => r.kind === 'local' && r.name === snapshot.defaultBranch) ??
@@ -764,7 +770,7 @@ function checkBranchIntegration(
 
     const integration = snapshot.integrated?.get(ref.sha);
     if (integration) {
-      reasons.set(ref.name, 'integrated');
+      reasons.set(ref.name, integration.commit ? 'arrived' : 'integrated');
       const evidence: FindingEvidence[] = [
         { fact: `merge_into_${integration.into}_changes_nothing`, sha: ref.sha.slice(0, 8) },
       ];
@@ -774,7 +780,9 @@ function checkBranchIntegration(
         rule: 'content-integrated',
         sev: 'info',
         conf: integration.commit ? 'likely' : 'certain',
-        summary: `Branch content is already on ${target}`,
+        summary: integration.commit
+          ? `Branch content arrived on ${target}, which changed the same lines again later`
+          : `Branch content is already on ${target}`,
         evidence,
         untrusted: { branch: sanitizeUntrusted(ref.name) },
         benign: ['squash-merged or rebased into default branch'],
@@ -802,7 +810,9 @@ function checkBranchIntegration(
         cursor = cursor.parents[0] ? bySha.get(cursor.parents[0]) : undefined;
       }
       if (mergeBaseTree && tipCommit.tree === mergeBaseTree) continue;
-      reasons.set(ref.name, 'integrated');
+      // An older state of the target says nothing about what became of the changes.
+      const isCurrent = [defaultSha, develop?.sha].some((sha) => sha && bySha.get(sha)?.tree === tipCommit.tree);
+      reasons.set(ref.name, isCurrent ? 'integrated' : 'arrived');
 
       findings.push({
         id: stableFindingId('content-integrated', [ref.name, ref.sha]),
@@ -844,17 +854,20 @@ function checkBranchIntegration(
   };
 }
 
+/** `arrived`: the changes were on the target once, but it is not certain that they still are. */
+type FinishedReason = 'merged' | 'integrated' | 'arrived';
+
 export interface CleanupCandidate {
   name: string;
   sha: string;
-  reason: 'merged' | 'integrated' | 'gone';
+  reason: FinishedReason | 'gone';
 }
 
 /** Local branches that are probably finished. Never the current, default or a protected branch. */
 export function findCleanupCandidates(snapshot: RepoSnapshot): CleanupCandidate[] {
   const bySha = new Map(snapshot.commits.map((commit) => [commit.sha, commit]));
   const { reasons } = snapshot.shallow
-    ? { reasons: new Map<string, 'merged' | 'integrated'>() }
+    ? { reasons: new Map<string, FinishedReason>() }
     : checkBranchIntegration(snapshot, bySha);
   const candidates: CleanupCandidate[] = [];
   for (const ref of snapshot.refs) {
@@ -863,7 +876,7 @@ export function findCleanupCandidates(snapshot: RepoSnapshot): CleanupCandidate[
     const reason = reasons.get(ref.name) ?? (ref.track === '[gone]' ? 'gone' : null);
     if (reason) candidates.push({ name: ref.name, sha: ref.sha, reason });
   }
-  const order = { merged: 0, integrated: 1, gone: 2 };
+  const order = { merged: 0, integrated: 1, arrived: 2, gone: 3 };
   return candidates.sort((a, b) => order[a.reason] - order[b.reason] || a.name.localeCompare(b.name));
 }
 

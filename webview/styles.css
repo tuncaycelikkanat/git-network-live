@@ -1613,7 +1613,7 @@ button.finding-target:hover {
 }
 
 /* Too narrow for one row: the search field moves below the two groups. */
-@media (max-width: 820px) {
+@media (max-width: 1040px) {
   .toolbar {
     grid-template-columns: minmax(0, 1fr) auto;
     height: auto;

@@ -150,16 +150,11 @@ export function styleLayout(
   // Names that hang out of the graph need room, or they could not be scrolled into view.
   let top = 0;
   let bottom = 0;
-  for (const label of placeUprightLabels(placed, { k: 1, showTags, measure })) {
-    for (const { y, length } of label.chips) {
-      top = Math.max(top, 6 - y);
-      bottom = Math.max(bottom, y + length + 6 - placed.height);
-    }
-    // The count of further names, centered on this height.
-    if (label.more) {
-      top = Math.max(top, 10 - label.more.y);
-      bottom = Math.max(bottom, label.more.y + 10 - placed.height);
-    }
+  // They keep their size while the graph shrinks, so they need most of it at the lowest zoom that shows them.
+  for (const k of [1, MIN_UPRIGHT_ZOOM]) {
+    const extent = uprightExtent(placeUprightLabels(placed, { k, showTags, measure }));
+    top = Math.max(top, -extent.top / k);
+    bottom = Math.max(bottom, extent.bottom / k - placed.height);
   }
   return place(Math.ceil(top), Math.ceil(bottom));
 }
@@ -913,7 +908,11 @@ export function namesBelow(
     // Every finished branch of a remote would begin with the same name of that remote.
     const short = own?.kind === 'remote' ? name.slice(name.indexOf('/') + 1) : name;
     const text = fitText(short, room, measure, true);
-    if (text.length < 4) continue;
+    if (text !== short && text.length < 4) {
+      // Too narrow for a name, but the current branch is always marked.
+      if (own?.current) put(bySha.get(tip.sha)!);
+      continue;
+    }
     const width = Math.ceil(measure(text)) + 14 + (own?.conflictFiles ? 14 : 0);
     const chip: RefChip = {
       name,
@@ -988,4 +987,20 @@ export function placeUprightLabels(layout: GraphLayout, options: LabelOptions): 
 }
 
 /** Below this zoom upright names would be crowded, so they lie down like in the other styles. */
-export const usesUprightLabels = (id: GraphStyleId, k: number) => SPECS[id].upright === true && k >= 0.75;
+const MIN_UPRIGHT_ZOOM = 0.75;
+export const usesUprightLabels = (id: GraphStyleId, k: number) => SPECS[id].upright === true && k >= MIN_UPRIGHT_ZOOM;
+
+/** The highest and the lowest place that upright names reach, with a small margin. */
+export function uprightExtent(labels: UprightLabel[]): { top: number; bottom: number } {
+  const extent = { top: 0, bottom: 0 };
+  const add = (top: number, bottom: number) => {
+    extent.top = Math.min(extent.top, top);
+    extent.bottom = Math.max(extent.bottom, bottom);
+  };
+  for (const { chips, more } of labels) {
+    for (const { y, length } of chips) add(y - 6, y + length + 6);
+    // The count of further names, centered on this height.
+    if (more) add(more.y - 10, more.y + 10);
+  }
+  return extent;
+}

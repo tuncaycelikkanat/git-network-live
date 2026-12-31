@@ -817,12 +817,15 @@ describe('extension host with mocked vscode and a real git repository', () => {
     // Files of a finding: on their line, or as of a commit when they are not in the working tree.
     mocks.executeCommand.mockClear();
     await handler({ type: 'openFound', path: 'new.txt', line: 3 });
-    await handler({ type: 'openFound', path: 'b.txt', sha: headSha });
+    await handler({ type: 'openFound', path: 'a.txt', sha: headSha });
+    await handler({ type: 'openFound', path: 'missing.txt', sha: headSha });
     await handler({ type: 'openFound', path: '../outside.txt', sha: headSha });
     await eventually(() => expect(mocks.executeCommand).toHaveBeenCalledTimes(2));
-    const [found, old] = mocks.executeCommand.mock.calls as any[];
+    await waitForPosted((message) => message.type === 'toast' && message.message === 'Could not open missing.txt');
+    const calls = mocks.executeCommand.mock.calls as any[];
+    const [found, old] = [calls.find((call) => call[2]), calls.find((call) => !call[2])];
     expect(found[2].selection.line).toBe(2);
-    expect(JSON.parse(old[1].query)).toMatchObject({ b: headSha, path: 'b.txt' });
+    expect(JSON.parse(old[1].query)).toMatchObject({ b: headSha, path: 'a.txt' });
 
     // A deleted file has no real path but still has a diff.
     mocks.executeCommand.mockClear();
