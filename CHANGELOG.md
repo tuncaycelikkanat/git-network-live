@@ -16,11 +16,30 @@ All notable changes to **Git Network Live** are documented here.
 - Links to commits, issues and new pull requests on GitHub, GitLab, Bitbucket and Codeberg. Nothing is sent until you open one.
 - Search covers the whole history, not only the loaded commits.
 - Deep Scan button in the Findings panel.
-- **Graph styles:** 22 ways to draw the network, from a metro map or message cards to hearts, cats and bunnies. Choose one with the palette button. Exports use the same style.
+- **Graph styles:** 8 ways to draw the network: classic, river, metro map, circuit board, message cards, hearts, cats and bunnies. Exports use the same style.
+- **River:** a graph style in which each branch flows out of another and back into it, with its name below, the author's initials on every commit, dots sized by changed lines, and a strip that shows how much changed over time. Point at the strip to see how many lines a commit added and deleted.
+- **Settings panel** beside the graph, with previews of every theme and graph style in one place.
+- **Zoom:** the graph keeps its proportions at every zoom level. It used to get narrower when zooming out and wider when zooming in.
+- **Secrets in the history:** the deep scan also finds files that look like secrets in old commits and on other branches, and says whether they were pushed.
+- **Keys inside files:** the deep scan finds private keys and tokens of well-known services in files with ordinary names. It never shows the key itself.
+- **Open branches that conflict with each other:** the deep scan compares your unmerged branches with each other and with those that others are working on. Where `develop` is in use, feature branches are compared with it instead of the default branch.
+- **Squash merges after the target moved:** branches that were squash-merged or rebased are recognized even when other work landed in between. A branch whose changes were reverted no longer counts as finished in the cleanup list.
+- **See what a finding is about:** every branch in the health panel has a button that shows it in the graph, and every file one that opens it, a key on its line. People with several identities can be shown by their commits.
+- **Health and settings open at the side** in narrow windows too, so the graph stays in view.
+- **Merges that lost changes:** the deep scan repeats old merges in a temporary place and reports those that threw away changes git would have kept.
+- **Repository health:** long-lived branches such as `staging` or `production` are no longer offered for deletion, and branches merged into `develop` only are now found. Public keys, shared addresses and harmless back-merges no longer raise a warning. More kinds of credential files and commits dated in the future are found.
+- **Fewer false alarms:** a merge that kept nothing of the other side is a warning only when something is really missing, content that was moved to other files no longer counts as lost, lost release notes and changes of an older release line are notes, and public keys and certificates are told apart from private keys. People with several identities, odd commit dates and keys in test folders are now notes instead of warnings, so `--fail-on warn` no longer stops on them.
+- **Faster Deep Scan:** merges are repeated together instead of one at a time, which takes about half the time in repositories with many merges.
+- **Readability:** a top bar that fits windows as narrow as a side bar.
+- **Branches in one piece:** a branch whose commits were made in the same second could be drawn as two.
+- **Mouse wheel:** choose in the settings whether it moves the graph or zooms. Moving stays the default.
 - Two pink themes: Strawberry Milk and Cherry Night.
 
 ### Changed
 
+- **Fewer color themes:** Tokyo Night, Catppuccin Mocha, Nord, Gruvbox Dark and Solarized Light are gone. A setting that names one of them now follows the VS Code theme, which gives the same colors if you use that theme in the editor.
+- The toolbar is ordered in three groups: repository and sync, search with its filters, and views. Pull and Push show how many commits are waiting.
+- Branch names take the color of their line, and the commit list shows author initials.
 - The graph no longer opens on startup and no longer fetches in the background by default. Turn these on with `gitNetworkLive.autoOpen` and `gitNetworkLive.autoFetchIntervalSeconds`.
 - Several merged branches now show as one finding instead of one per branch.
 - The extension uses the Git executable from your `git.path` user setting.

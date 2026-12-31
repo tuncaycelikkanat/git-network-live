@@ -15,8 +15,12 @@ export type RuleId =
   | 'content-integrated'
   | 'case-collision'
   | 'secret-like-path'
+  | 'secret-in-history'
+  | 'secret-in-file'
+  | 'merge-lost-changes'
   | 'large-blob'
-  | 'conflict-forecast';
+  | 'conflict-forecast'
+  | 'branches-conflict';
 
 export const VALID_RULE_IDS: readonly RuleId[] = [
   'clock-skew',
@@ -29,8 +33,12 @@ export const VALID_RULE_IDS: readonly RuleId[] = [
   'content-integrated',
   'case-collision',
   'secret-like-path',
+  'secret-in-history',
+  'secret-in-file',
+  'merge-lost-changes',
   'large-blob',
   'conflict-forecast',
+  'branches-conflict',
 ] as const;
 
 export interface RepoProfile {
@@ -89,6 +97,18 @@ export interface RepoSnapshot {
   nowMs: number;
   fetchedAt?: string | null;
   aheadBehindSupported?: boolean;
+  /** Merges that kept nothing of the other side, but of which git found that nothing is missing. */
+  harmlessMerges?: ReadonlySet<string>;
+  /** Unmerged branch tips of which git found that all their changes arrived in another way, such as a squash merge. */
+  integrated?: ReadonlyMap<string, Integration>;
+  /** Branch tips of which git found that merging them would still change something, for example after a revert. */
+  unfinished?: ReadonlySet<string>;
+}
+
+export interface Integration {
+  into: 'default' | 'develop';
+  /** Where the changes arrived, when later commits changed the same lines again. */
+  commit?: string;
 }
 
 export interface FindingsOptions {
@@ -198,6 +218,9 @@ export function sanitizeUntrusted(value: string, maxLen = 80): string {
   return `${chars.slice(0, Math.max(0, maxLen - 1)).join('')}…`;
 }
 
+/** Paths get more room, because a shortened one cannot be opened. */
+export const sanitizePath = (path: string): string => sanitizeUntrusted(path, 240);
+
 export function stableFindingId(rule: RuleId, keys: string[]): string {
   const normalized = JSON.stringify([...keys].sort());
   const digest = createHash('sha256').update(`${rule}:${normalized}`).digest('hex').slice(0, 12);
@@ -225,7 +248,12 @@ function foldForSimilarity(value: string): string {
  * Identity comparison key that preserves digits so `dev1` and `dev2` remain distinct.
  */
 function identityCompareKey(name: string): string {
-  return foldForSimilarity(name).replace(/[^a-z0-9]/g, '');
+  return foldForSimilarity(name).replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/** Long enough to tell people apart. Other scripts need fewer characters for a full name. */
+function isTellingName(key: string): boolean {
+  return key.length >= (/^[a-z0-9]*$/.test(key) ? 4 : 3) && !PLACEHOLDER_NAMES.has(key);
 }
 
 function parseNoreplyEmail(email: string): string | null {
@@ -233,24 +261,56 @@ function parseNoreplyEmail(email: string): string | null {
   return match ? identityCompareKey(match[1]) : null;
 }
 
-function isProtectedOrRelease(name: string, defaultBranch: string | null): boolean {
-  if (defaultBranch && name === defaultBranch) return true;
-  return name === 'main' || name === 'master' || name === 'develop' || name.startsWith('release/');
+/** Branches that stay after they were merged, whatever the default branch is. */
+const LONG_LIVED_BRANCH_RE =
+  /^(?:main|master|trunk|develop|development|dev|staging|stage|production|prod|preprod|qa|uat|next|stable|release|gh-pages|(?:releases?|support|maintenance)\/.+|(?:[a-z]+-)?v?\d+(?:\.(?:\d+|x))+|.+-stable)$/i;
+
+export function isProtectedOrRelease(name: string, defaultBranch: string | null): boolean {
+  if (name === defaultBranch) return true;
+  return LONG_LIVED_BRANCH_RE.test(name);
 }
+
+/** Addresses that many people share, such as those of web interfaces and build servers. */
+const SHARED_MAILBOX_RE = /^(?:no-?reply|root|admin|administrator|ci|build|builder|jenkins|runner|git|actions?|you)@/i;
+const PLACEHOLDER_NAMES = new Set(
+  'root admin administrator user username unknown test tester developer ubuntu debian docker vagrant runner jenkins github gitlab yourname'.split(
+    ' ',
+  ),
+);
 
 function checkClockSkew(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>, toleranceMs: number): Finding[] {
   const findings: Finding[] = [];
+  const isInFuture = (commit: RawCommit) => (commit.committerDate ?? 0) > snapshot.nowMs + DAY_MS;
   for (const commit of snapshot.commits) {
     if (commit.committerDate === undefined) continue;
+    if (isInFuture(commit)) {
+      const days = Math.round((commit.committerDate - snapshot.nowMs) / DAY_MS);
+      findings.push({
+        id: stableFindingId('clock-skew', [commit.sha, 'future']),
+        rule: 'clock-skew',
+        sev: 'info',
+        conf: 'certain',
+        summary: `Commit is dated ${days} ${days === 1 ? 'day' : 'days'} in the future`,
+        evidence: [{ fact: 'dated_in_future', sha: commit.sha.slice(0, 8), value: `${days}d` }],
+        untrusted: { commit: commit.sha.slice(0, 8), subject: sanitizeUntrusted(commit.subject) },
+        benign: ['wrong clock on this computer or the one that made the commit'],
+        fix: {
+          risk: 'none',
+          needs_human: false,
+          hint: 'informational only; the commit stays at the top of date-sorted lists until then',
+        },
+      });
+    }
     for (const parentSha of commit.parents) {
       const parent = bySha.get(parentSha);
-      if (!parent || parent.committerDate === undefined) continue;
+      // Next to a parent from the future the child is the one with the right date.
+      if (!parent || parent.committerDate === undefined || isInFuture(parent)) continue;
       if (commit.committerDate + toleranceMs < parent.committerDate) {
         const deltaMin = Math.round((parent.committerDate - commit.committerDate) / 60_000);
         findings.push({
           id: stableFindingId('clock-skew', [commit.sha, parent.sha]),
           rule: 'clock-skew',
-          sev: 'warn',
+          sev: 'info',
           conf: 'certain',
           summary: `Commit timestamp is ${deltaMin}m earlier than its parent`,
           evidence: [
@@ -304,6 +364,58 @@ function checkEmptyCommits(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>
   return findings;
 }
 
+const MAX_MERGE_ANCESTORS = 500;
+
+/** Whether the tip of every merged branch looks like an earlier state of this one, so nothing could be lost. */
+function broughtNothingNew(merge: RawCommit, bySha: Map<string, RawCommit>): boolean {
+  const wanted = new Set(merge.parents.slice(1).map((sha) => bySha.get(sha)?.tree));
+  if (wanted.has(undefined)) return false;
+  const seen = new Set<string>();
+  const queue = [merge.parents[0]];
+  for (let i = 0; i < queue.length && i < MAX_MERGE_ANCESTORS && wanted.size > 0; i += 1) {
+    const commit = bySha.get(queue[i]);
+    if (!commit || seen.has(commit.sha)) continue;
+    seen.add(commit.sha);
+    wanted.delete(commit.tree);
+    queue.push(...commit.parents);
+  }
+  return wanted.size === 0;
+}
+
+/** Merges whose result is exactly their first parent, and for which the commits alone do not explain why. */
+export function findEmptiedMerges(snapshot: RepoSnapshot): RawCommit[] {
+  const bySha = new Map(snapshot.commits.map((commit) => [commit.sha, commit]));
+  return snapshot.commits.filter(
+    (commit) =>
+      commit.parents.length === 2 &&
+      commit.tree !== undefined &&
+      commit.tree === bySha.get(commit.parents[0])?.tree &&
+      !broughtNothingNew(commit, bySha),
+  );
+}
+
+const MERGED_BRANCH_RE =
+  /^Merge (?:pull request #\d+ from [\w.-]+\/|(?:remote-tracking )?branch |current )?(\S+)(?: into (\S+))?(?: \(#\d+\))?$/i;
+/** The branch that one line of releases comes from: `7.x`, `v2.11` or `name-1.4.x`. */
+const RELEASE_LINE_RE = /^(?:(?:[a-z]+-)?v?\d+(?:\.\d+)?\.x|v?\d+\.\d+)$/i;
+const RELEASE_RE = /^(?:[a-z]+-)?v?\d+(?:\.\d+)+$/i;
+
+/**
+ * Whether the subject says that the branch of an older release was merged into newer work. Fixes for the old version are
+ * often left out of the new one on purpose. A branch merged with its own copy from a remote is not that, and neither are
+ * `release/1.2` or `hotfix/1.2.1`, whose changes are meant to arrive.
+ */
+export function isUpMerge(subject: string): boolean {
+  const names = MERGED_BRANCH_RE.exec(subject)
+    ?.slice(1)
+    .map((name: string | undefined) => {
+      return name?.replace(/^['"`]|['"`]$/g, '').replace(/^(?:origin|upstream)\//, '');
+    });
+  if (!names?.[0] || names[0] === names[1]) return false;
+  const [source, target = ''] = names;
+  return RELEASE_LINE_RE.test(source) || (RELEASE_RE.test(source) && RELEASE_LINE_RE.test(target));
+}
+
 function checkNoopMerges(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>): Finding[] {
   const findings: Finding[] = [];
   for (const commit of snapshot.commits) {
@@ -311,12 +423,14 @@ function checkNoopMerges(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>):
     const firstParent = bySha.get(commit.parents[0]);
     if (!firstParent?.tree) continue;
     if (commit.tree === firstParent.tree) {
+      const harmless = snapshot.harmlessMerges?.has(commit.sha) || broughtNothingNew(commit, bySha);
+      const upMerge = !harmless && isUpMerge(commit.subject);
       findings.push({
         id: stableFindingId('noop-merge', [commit.sha]),
         rule: 'noop-merge',
-        sev: 'warn',
+        sev: harmless || upMerge ? 'info' : 'warn',
         conf: 'certain',
-        summary: 'Merge commit leaves first-parent tree unchanged',
+        summary: harmless ? 'Merge brought no new changes' : 'Merge dropped every change of the merged branch',
         evidence: [
           { fact: 'merge_tree_equals_first_parent', sha: commit.sha.slice(0, 8) },
           { fact: 'parent_count', count: commit.parents.length },
@@ -328,8 +442,12 @@ function checkNoopMerges(snapshot: RepoSnapshot, bySha: Map<string, RawCommit>):
         benign: ['intentional -s ours merge', 'back-merge of already-contained release'],
         fix: {
           risk: 'none',
-          needs_human: true,
-          hint: 'confirm the merge was not a reversed or duplicate integration',
+          needs_human: !harmless,
+          hint: harmless
+            ? 'nothing to do; no change of the merged branch is missing, except perhaps in generated lock files'
+            : upMerge
+              ? 'if the older release had fixes that the newer one needs too, check that they are there'
+              : 'confirm the merge was not a reversed or duplicate integration',
         },
       });
     }
@@ -399,13 +517,13 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
 
   for (let i = 0; i < pairs.length; i += 1) {
     const p = pairs[i];
-    if (p.email) {
+    if (p.email && !SHARED_MAILBOX_RE.test(p.email)) {
       const prev = firstByEmail.get(p.email);
       if (prev !== undefined) unionWithReason(prev, i, 'same_email');
       else firstByEmail.set(p.email, i);
     }
     const nameKey = identityCompareKey(p.name);
-    if (nameKey.length >= 4) {
+    if (isTellingName(nameKey)) {
       const prev = firstByNameKey.get(nameKey);
       if (prev !== undefined) unionWithReason(prev, i, 'similar_name');
       else firstByNameKey.set(nameKey, i);
@@ -459,7 +577,7 @@ function checkIdentitySplits(snapshot: RepoSnapshot): Finding[] {
     findings.push({
       id: stableFindingId('identity-split', idKeys),
       rule: 'identity-split',
-      sev: 'warn',
+      sev: 'info',
       conf: 'likely',
       summary: `${indices.length} git identities look like one author (${totalCommits} commits)`,
       evidence,
@@ -549,6 +667,19 @@ function checkRefHealth(
   return findings;
 }
 
+export function developRef(snapshot: RepoSnapshot): RefSnapshot | undefined {
+  if (snapshot.defaultBranch === 'develop') return undefined;
+  return (
+    snapshot.refs.find((r) => r.kind === 'local' && r.name === 'develop') ??
+    snapshot.refs.find((r) => r.kind === 'remote' && r.name === 'origin/develop')
+  );
+}
+
+/** Where finished branches end up, in words. */
+export function integrationTarget(snapshot: RepoSnapshot): string {
+  return sanitizeUntrusted(snapshot.defaultBranch ?? '', 40) + (developRef(snapshot) ? ' or develop' : '');
+}
+
 function checkBranchIntegration(
   snapshot: RepoSnapshot,
   bySha: Map<string, RawCommit>,
@@ -574,26 +705,37 @@ function checkBranchIntegration(
   // Iterative BFS from default branch tip to collect reachable SHAs and their trees (O(V+E)).
   const reachable = new Set<string>();
   const defaultTrees = new Set<string>();
-  const queue: string[] = [defaultSha];
-  while (queue.length > 0) {
-    const sha = queue.pop()!;
-    if (reachable.has(sha)) continue;
-    reachable.add(sha);
-    const c = bySha.get(sha);
-    if (!c) continue;
-    if (c.tree) defaultTrees.add(c.tree);
-    for (const p of c.parents) {
-      if (!reachable.has(p)) queue.push(p);
+  // In gitflow finished work lands on develop long before it reaches the default branch.
+  const develop = developRef(snapshot);
+  /** What develop has and the default branch does not. */
+  const onlyOnDevelop = new Set<string>();
+  const collect = (tip: string, isNew: (value: string) => void) => {
+    const queue = [tip];
+    while (queue.length > 0) {
+      const sha = queue.pop()!;
+      if (reachable.has(sha)) continue;
+      reachable.add(sha);
+      isNew(sha);
+      const c = bySha.get(sha);
+      if (!c) continue;
+      if (c.tree && !defaultTrees.has(c.tree)) {
+        defaultTrees.add(c.tree);
+        isNew(c.tree);
+      }
+      queue.push(...c.parents);
     }
-  }
+  };
+  collect(defaultSha, () => undefined);
+  if (develop) collect(develop.sha, (value) => onlyOnDevelop.add(value));
 
+  const target = integrationTarget(snapshot);
   const findings: Finding[] = [];
   for (const ref of snapshot.refs) {
     if (ref.kind !== 'local') continue;
     if (isProtectedOrRelease(ref.name, snapshot.defaultBranch)) continue;
 
     // Freshly checked-out active branch sitting at the exact default tip is work-in-progress, not stale.
-    if (ref.name === snapshot.branch && ref.sha === defaultSha) continue;
+    if (ref.name === snapshot.branch && (ref.sha === defaultSha || ref.sha === develop?.sha)) continue;
 
     if (reachable.has(ref.sha) || ref.ahead === 0) {
       reasons.set(ref.name, 'merged');
@@ -602,8 +744,13 @@ function checkBranchIntegration(
         rule: 'merged-not-deleted',
         sev: 'info',
         conf: 'certain',
-        summary: 'Local branch tip is already merged into the default branch',
-        evidence: [{ fact: 'ancestor_of_default', sha: ref.sha.slice(0, 8) }],
+        summary: `Local branch is already merged into ${target}`,
+        evidence: [
+          {
+            fact: onlyOnDevelop.has(ref.sha) ? 'ancestor_of_develop' : 'ancestor_of_default',
+            sha: ref.sha.slice(0, 8),
+          },
+        ],
         untrusted: { branch: sanitizeUntrusted(ref.name) },
         benign: ['kept intentionally for reference or ongoing work'],
         fix: {
@@ -615,8 +762,33 @@ function checkBranchIntegration(
       continue;
     }
 
+    const integration = snapshot.integrated?.get(ref.sha);
+    if (integration) {
+      reasons.set(ref.name, 'integrated');
+      const evidence: FindingEvidence[] = [
+        { fact: `merge_into_${integration.into}_changes_nothing`, sha: ref.sha.slice(0, 8) },
+      ];
+      if (integration.commit) evidence[0] = { fact: 'changes_arrived_in', sha: integration.commit.slice(0, 8) };
+      findings.push({
+        id: stableFindingId('content-integrated', [ref.name, ref.sha]),
+        rule: 'content-integrated',
+        sev: 'info',
+        conf: integration.commit ? 'likely' : 'certain',
+        summary: `Branch content is already on ${target}`,
+        evidence,
+        untrusted: { branch: sanitizeUntrusted(ref.name) },
+        benign: ['squash-merged or rebased into default branch'],
+        fix: {
+          risk: 'local_write',
+          needs_human: true,
+          hint: 'confirm squash merge completed before removing the branch',
+        },
+      });
+      continue;
+    }
+
     const tipCommit = bySha.get(ref.sha);
-    if (tipCommit?.tree && defaultTrees.has(tipCommit.tree)) {
+    if (tipCommit?.tree && defaultTrees.has(tipCommit.tree) && !snapshot.unfinished?.has(ref.sha)) {
       // Guard against empty or self-reverted branches whose tree still matches their branch point on default.
       let mergeBaseTree: string | undefined;
       let cursor: RawCommit | undefined = tipCommit;
@@ -637,8 +809,13 @@ function checkBranchIntegration(
         rule: 'content-integrated',
         sev: 'info',
         conf: 'certain',
-        summary: 'Branch content already matches a commit tree on the default branch',
-        evidence: [{ fact: 'tree_in_default_history', sha: ref.sha.slice(0, 8) }],
+        summary: `Branch content is already on ${target}`,
+        evidence: [
+          {
+            fact: onlyOnDevelop.has(tipCommit.tree) ? 'tree_in_develop_history' : 'tree_in_default_history',
+            sha: ref.sha.slice(0, 8),
+          },
+        ],
         untrusted: { branch: sanitizeUntrusted(ref.name) },
         benign: ['squash-merged or rebased into default branch'],
         fix: {
@@ -649,13 +826,12 @@ function checkBranchIntegration(
       });
     }
   }
-  const target = sanitizeUntrusted(snapshot.defaultBranch, 40);
   return {
     findings: [
       ...groupBranchFindings(
         findings.filter((f) => f.rule === 'merged-not-deleted'),
         (n) => `${n} local branches are already merged into ${target}`,
-        'review the list from `git branch --merged` before deleting any',
+        'review the list before deleting any',
       ),
       ...groupBranchFindings(
         findings.filter((f) => f.rule === 'content-integrated'),

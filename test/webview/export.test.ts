@@ -44,16 +44,16 @@ describe('buildSvg', () => {
       refs: ['main'],
     });
 
-    const svg = buildSvg(layout([child, parent]), { graphStyle: 'rings' });
+    const svg = buildSvg(layout([child, parent]));
 
     expect(svg.startsWith('<svg')).toBe(true);
     expect(svg).toContain('width="');
     expect(svg).toContain('viewBox="0 0 ');
     expect(svg).toContain('A &amp; B &lt;C&gt;');
     expect(svg).toContain('feature/one');
-    expect(svg).toContain('+1');
+    expect(svg).toContain('+2');
     expect(svg).toContain('r="10"');
-    expect(svg).not.toContain('rotate(');
+    expect(svg).toContain('rotate(90)');
     expect(svg).toContain('#0d1117');
     expect(svg).toContain('#30363d');
     expect(svg).toContain('fill="#f0f6fc"');
@@ -72,7 +72,6 @@ describe('buildSvg', () => {
     const longName = 'This Is A Very Long Author Name Indeed';
 
     expect(svg).toContain('fill="#ffffff"');
-    expect(svg).toContain('fill="#f6f8fa"');
     expect(svg).toContain('fill="#1f2328"');
     expect(svg).toContain(longName.slice(0, 21) + '…');
     expect(svg).not.toContain(longName);

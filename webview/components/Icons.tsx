@@ -245,10 +245,12 @@ export function PulseIcon({ size = 14, className }: IconProps) {
   );
 }
 
-export function PaletteIcon({ size = 14, className }: IconProps) {
+export function SettingsIcon({ size = 14, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
-      <path d="M8 2a6 6 0 1 0 0 12c1.2 0 1.6-.8 1.2-1.7-.5-1.1.1-2.1 1.3-2.1H12a2 2 0 0 0 2-2.2C13.8 4.6 11.2 2 8 2zM5 8.5h.01M6.5 5.3h.01M10 5.3h.01" />
+      <path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6" />
+      <circle cx="10" cy="4.5" r="2" />
+      <circle cx="6" cy="11.5" r="2" />
     </svg>
   );
 }

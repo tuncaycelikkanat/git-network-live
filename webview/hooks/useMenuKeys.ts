@@ -49,7 +49,6 @@ export function useMenuKeys(ref: RefObject<HTMLElement>, onClose: () => void) {
     if (items.length === 0) return;
     const current = items.indexOf(document.activeElement as HTMLElement);
     const inField = (event.target as HTMLElement).tagName === 'INPUT' && current === -1;
-    const inGrid = (event.target as HTMLElement).closest('.style-grid') !== null;
     const focus = (index: number) => {
       event.preventDefault();
       items[(index + items.length) % items.length].focus();
@@ -57,8 +56,6 @@ export function useMenuKeys(ref: RefObject<HTMLElement>, onClose: () => void) {
     if (event.key === 'ArrowDown') focus(current + 1);
     else if (event.key === 'ArrowUp') focus(current === -1 ? items.length - 1 : current - 1);
     else if (inField) return;
-    else if (event.key === 'ArrowRight' && inGrid) focus(current + 1);
-    else if (event.key === 'ArrowLeft' && inGrid) focus(current - 1);
     else if (event.key === 'Home') focus(0);
     else if (event.key === 'End') focus(items.length - 1);
     else if (event.key.length === 1 && event.key !== ' ') {

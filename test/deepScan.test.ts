@@ -3,14 +3,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  findCaseCollisions,
-  findLargeBlobs,
-  findSecretLikePaths,
-  isSecretLikePath,
-  parseLsTreeZ,
-  runDeepScan,
-} from '../src/deepScan';
+import { findCaseCollisions, findLargeBlobs, findSecretLikePaths, parseLsTreeZ, runDeepScan } from '../src/deepScan';
+import { isSecretLikePath } from '../src/secretPaths';
 import { collectRepoSnapshot } from '../src/snapshotCollector';
 
 const repos: string[] = [];
@@ -81,12 +75,37 @@ describe('deepScan pure analyzers', () => {
     expect(isSecretLikePath('keys/id_rsa')).toBe(true);
     expect(isSecretLikePath('src/index.ts')).toBe(false);
 
+    for (const path of [
+      '.aws/credentials',
+      '.git-credentials',
+      'app/my-service-account.json',
+      'app-firebase-adminsdk-x1.json',
+      'infra/terraform.tfstate',
+      '.docker/config.json',
+      'config/secrets.yml',
+      '.htpasswd',
+    ]) {
+      expect(isSecretLikePath(path), path).toBe(true);
+    }
+    for (const path of ['keys/id_rsa.pub', 'android/app/debug.keystore', 'src/config.json', 'docs/credentials.md']) {
+      expect(isSecretLikePath(path), path).toBe(false);
+    }
+
     const findings = findSecretLikePaths([
       { sha: '1'.repeat(40), size: 10, path: '.env' },
       { sha: '2'.repeat(40), size: 10, path: '.env.example' },
     ]);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ rule: 'secret-like-path', sev: 'error', conf: 'likely' });
+  });
+
+  it('only informs about files in test and example folders', () => {
+    const severity = (path: string) => findSecretLikePaths([{ sha: '1'.repeat(40), size: 10, path }])[0]?.sev;
+    for (const path of ['test/server.key', 'src/testdata/cert.pem', 'spec/fixtures/id_rsa', 'examples/ssl/.env']) {
+      expect(severity(path), path).toBe('info');
+    }
+    expect(severity('latest/server.key')).toBe('error');
+    expect(severity('certs/server.pem')).toBe('warn');
   });
 
   it('detects large blobs with warn escalation at 4x threshold', () => {

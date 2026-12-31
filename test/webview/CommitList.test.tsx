@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/preact';
 import { useState } from 'preact/hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Commit, WorkingState } from '../../src/types';
-import { CommitList } from '../../webview/components/CommitList';
+import { CommitList, ROW_HEIGHT } from '../../webview/components/CommitList';
 import type { CommitListProps } from '../../webview/contracts';
 import { DARK_PALETTE } from '../../webview/theme';
 
@@ -130,20 +130,20 @@ describe('CommitList', () => {
     press('Home');
     expect(focused()).toBe(sha(1));
     press('PageDown');
-    expect(focused()).toBe(sha(20));
+    expect(focused()).toBe(sha(16));
   });
 
   it('keeps the focused row mounted while it is scrolled away', async () => {
     render(<Host {...makeProps()} />);
     row(1).focus();
-    grid().scrollTop = 6000;
+    grid().scrollTop = 273 * ROW_HEIGHT;
     fireEvent.scroll(grid());
     await screen.findByText('subject 280');
     expect(focused()).toBe(sha(1));
     expect(screen.queryByText('subject 30')).toBeNull();
     press('ArrowDown');
     expect(focused()).toBe(sha(2));
-    expect(grid().scrollTop).toBe(22);
+    expect(grid().scrollTop).toBe(ROW_HEIGHT);
   });
 
   it('opens details, marks for compare and leaves other keys alone', () => {
@@ -320,12 +320,12 @@ describe('CommitList', () => {
     rerender(<CommitList {...props} reveal={{ sha: sha(5), seq: 1, ifHidden: true }} />);
     expect(grid().scrollTop).toBe(0);
     rerender(<CommitList {...props} reveal={{ sha: sha(300), seq: 2, ifHidden: true }} />);
-    expect(grid().scrollTop).toBe(299 * 22 - 209);
+    expect(grid().scrollTop).toBe(299 * ROW_HEIGHT - 207);
     const reveal = { sha: sha(600), seq: 3, ifHidden: true };
     rerender(<CommitList {...props} reveal={reveal} />);
-    expect(grid().scrollTop).toBe(299 * 22 - 209);
+    expect(grid().scrollTop).toBe(299 * ROW_HEIGHT - 207);
     rerender(<CommitList {...props} reveal={reveal} commits={linear(700)} />);
-    expect(grid().scrollTop).toBe(599 * 22 - 209);
+    expect(grid().scrollTop).toBe(599 * ROW_HEIGHT - 207);
   });
 
   it('holds the scroll position when rows appear above', () => {
@@ -334,7 +334,7 @@ describe('CommitList', () => {
     grid().scrollTop = 2205;
     fireEvent.scroll(grid());
     rerender(<CommitList {...props} commits={[commit(900, { parents: [sha(1)] }), ...props.commits]} />);
-    expect(grid().scrollTop).toBe(2227);
+    expect(grid().scrollTop).toBe(2205 + ROW_HEIGHT);
   });
 
   it('reports hover once per row', () => {

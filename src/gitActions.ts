@@ -1,7 +1,8 @@
 import { lstat } from 'fs/promises';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { findCleanupCandidates } from './findings';
+import { withIntegration } from './branchIntegration';
+import { findCleanupCandidates, integrationTarget } from './findings';
 import * as ops from './gitOps';
 import { GitOpError, type OpResult } from './gitOps';
 import { runGit } from './gitRunner';
@@ -414,14 +415,16 @@ async function planRebase(repo: string, ref: RefTarget): Promise<Plan | null> {
 }
 
 async function planCleanup(repo: string): Promise<Plan | null> {
-  const candidates = findCleanupCandidates(await collectRepoSnapshot(repo));
+  const snapshot = await withIntegration(await collectRepoSnapshot(repo));
+  const candidates = findCleanupCandidates(snapshot);
   if (candidates.length === 0) {
     void vscode.window.showInformationMessage('No merged or gone branches to clean up.');
     return null;
   }
+  const target = label(integrationTarget(snapshot));
   const reasons = {
-    merged: 'Merged',
-    integrated: 'Squash-merged or rebased: the same content is on the default branch',
+    merged: `Merged into ${target}`,
+    integrated: `Squash-merged or rebased: the same content is on ${target}`,
     gone: 'Not merged. Its upstream branch was deleted',
   };
   const chosen = await vscode.window.showQuickPick(

@@ -1,11 +1,8 @@
 import type { ComponentChildren } from 'preact';
-import type { LayoutMode } from '../../src/graphLayout';
-import type { GitAction, RepoChoice, ThemePreference, WorkingState } from '../../src/types';
+import type { GitAction, RepoChoice, WorkingState } from '../../src/types';
 import type { ViewMode } from '../contracts';
-import type { GraphStyleId } from '../graphStyles';
 import { busyReason } from '../menus';
-import { THEME_CHOICES } from '../theme';
-import { shortSha } from '../utils';
+import { plural, shortSha } from '../utils';
 import { AuthorFilter, BranchFilter, DateFilter } from './FilterMenus';
 import {
   ArrowDownIcon,
@@ -19,11 +16,11 @@ import {
   PulseIcon,
   RefreshIcon,
   RepoIcon,
+  SettingsIcon,
   SplitIcon,
 } from './Icons';
 import { Popover } from './Popover';
 import { SearchBox, type SearchBoxProps } from './SearchBox';
-import { StylePicker } from './StylePicker';
 
 export interface AuthorOption {
   key: string;
@@ -67,20 +64,9 @@ export interface ToolbarProps {
   healthOpen: boolean;
   onToggleHealth: () => void;
 
-  layoutMode: LayoutMode;
-  onLayoutModeChange: (mode: LayoutMode) => void;
-  graphStyle: GraphStyleId;
-  onGraphStyleChange: (style: GraphStyleId) => void;
-  dark: boolean;
-  theme: ThemePreference;
-  onThemeChange: (theme: ThemePreference) => void;
-  showTags: boolean;
-  onShowTagsChange: (show: boolean) => void;
-  showMinimap: boolean;
-  onShowMinimapChange: (show: boolean) => void;
+  settingsOpen: boolean;
+  onToggleSettings: () => void;
   onShowWorking: () => void;
-  /** Null while the network is not shown. */
-  onFitNetwork: (() => void) | null;
   onExportSvg: () => void;
   onExportPng: () => void;
   fullscreen: boolean;
@@ -194,18 +180,6 @@ function BranchStatus({
     >
       <GitBranchIcon />
       <span className="btn-text">{branch ?? `Detached at ${shortSha(headSha!)}`}</span>
-      {ahead > 0 && (
-        <span className="sync-count" aria-label={`${ahead} ahead`}>
-          <ArrowUpIcon size={11} />
-          {ahead}
-        </span>
-      )}
-      {behind > 0 && (
-        <span className="sync-count" aria-label={`${behind} behind`}>
-          <ArrowDownIcon size={11} />
-          {behind}
-        </span>
-      )}
     </button>
   );
 }
@@ -222,47 +196,57 @@ function SyncButtons({
   const pullReason =
     offline ?? detached ?? busyReason(working) ?? (unpublished ? `${branch} has no upstream branch` : undefined);
   const pushReason = offline ?? detached;
+  const { ahead = 0, behind = 0 } = working ?? {};
+  const count = (value: number) => value > 0 && <span className="sync-count">{value.toLocaleString()}</span>;
   return (
     <div className="button-group" role="group" aria-label="Sync">
       <button
         type="button"
-        className="btn"
-        aria-label="Pull"
+        className={`btn ${behind > 0 ? 'has-count' : ''}`}
+        aria-label={behind > 0 ? `Pull, ${behind} behind` : 'Pull'}
         disabled={Boolean(pullReason)}
-        title={pullReason ?? `Pull into ${branch}`}
+        title={pullReason ?? (behind > 0 ? `Pull ${plural(behind, 'commit')} into ${branch}` : `Pull into ${branch}`)}
         onClick={() => onAction({ kind: 'pull' })}
       >
         <ArrowDownIcon />
         <span className="wide-label">Pull</span>
+        {count(behind)}
       </button>
       <button
         type="button"
-        className="btn"
-        aria-label="Push"
+        className={`btn ${ahead > 0 ? 'has-count' : ''}`}
+        aria-label={ahead > 0 ? `Push, ${ahead} ahead` : 'Push'}
         disabled={Boolean(pushReason)}
-        title={pushReason ?? (unpublished ? `Publish ${branch}` : `Push ${branch}`)}
+        title={
+          pushReason ??
+          (unpublished
+            ? `Publish ${branch}`
+            : ahead > 0
+              ? `Push ${plural(ahead, 'commit')} of ${branch}`
+              : `Push ${branch}`)
+        }
         onClick={() => onAction({ kind: 'push' })}
       >
         <ArrowUpIcon />
         <span className="wide-label">Push</span>
+        {count(ahead)}
       </button>
       <button
         type="button"
-        className="btn"
+        className="btn icon-only"
         aria-label="Fetch"
         disabled={Boolean(offline)}
         title={offline ?? 'Fetch all remotes and remove deleted remote branches'}
         onClick={onFetch}
       >
         <RefreshIcon />
-        <span className="wide-label">Fetch</span>
       </button>
     </div>
   );
 }
 
 function MoreMenu(props: ToolbarProps) {
-  const { working, layoutMode, showTags, showMinimap, fullscreen } = props;
+  const { working, fullscreen } = props;
   return (
     <Popover label="More" buttonClass="icon-only" panelClass="more-popover" button={<MoreIcon />}>
       {(close) => {
@@ -282,41 +266,15 @@ function MoreMenu(props: ToolbarProps) {
               </MenuButton>
             )}
             {working && <div className="popover-sep" role="separator" />}
-            {props.onFitNetwork && <MenuButton onClick={run(props.onFitNetwork)}>Fit network to window</MenuButton>}
-            <MenuButton
-              checked={layoutMode === 'author'}
-              shortcut="L"
-              onClick={run(() => props.onLayoutModeChange(layoutMode === 'author' ? 'branch' : 'author'))}
-            >
-              Group network by author
-            </MenuButton>
-            <MenuButton checked={showTags} onClick={run(() => props.onShowTagsChange(!showTags))}>
-              Tags
-            </MenuButton>
-            <MenuButton checked={showMinimap} shortcut="M" onClick={run(() => props.onShowMinimapChange(!showMinimap))}>
-              Minimap
-            </MenuButton>
+            <MenuButton onClick={run(props.onExportSvg)}>Export network as SVG</MenuButton>
+            <MenuButton onClick={run(props.onExportPng)}>Export network as PNG</MenuButton>
+            <div className="popover-sep" role="separator" />
             <MenuButton checked={fullscreen} onClick={run(props.onToggleFullscreen)}>
               Full screen
             </MenuButton>
-            <div className="popover-sep" role="separator" />
-            <MenuButton onClick={run(props.onExportSvg)}>Export network as SVG</MenuButton>
-            <MenuButton onClick={run(props.onExportPng)}>Export network as PNG</MenuButton>
             <MenuButton shortcut="?" onClick={run(props.onShowShortcuts)}>
               Keyboard shortcuts
             </MenuButton>
-            <div className="popover-sep" role="separator" />
-            <div className="popover-label">Theme</div>
-            {THEME_CHOICES.map((choice) => (
-              <MenuButton
-                key={choice.id}
-                radio
-                checked={props.theme === choice.id}
-                onClick={run(() => props.onThemeChange(choice.id))}
-              >
-                {choice.label}
-              </MenuButton>
-            ))}
           </>
         );
       }}
@@ -324,15 +282,19 @@ function MoreMenu(props: ToolbarProps) {
   );
 }
 
+/**
+ * Three groups that keep their place at every width: where you are, what you look for, and how you look at it.
+ */
 export function Toolbar(props: ToolbarProps) {
-  const { view, problemCount, healthOpen } = props;
+  const { view, problemCount, healthOpen, settingsOpen } = props;
   return (
     <div className="toolbar">
       <div className="toolbar-repo">
         <RepoPicker {...props} />
         <BranchStatus {...props} />
+        <SyncButtons {...props} />
       </div>
-      <div className="toolbar-find">
+      <SearchBox {...props.search}>
         <BranchFilter refs={props.refs} selected={props.branchFilter} onChange={props.onBranchFilter} />
         <AuthorFilter
           authors={props.authors}
@@ -341,13 +303,13 @@ export function Toolbar(props: ToolbarProps) {
           onHighlight={props.onHighlightAuthor}
         />
         <DateFilter from={props.dateFrom} to={props.dateTo} onChange={props.onDates} />
-        <SearchBox {...props.search} />
-        <div className="view-switch" role="group" aria-label="View">
+      </SearchBox>
+      <div className="toolbar-actions">
+        <div className="segmented view-switch" role="group" aria-label="View">
           {VIEWS.map(({ mode, label, icon }) => (
             <button
               key={mode}
               type="button"
-              className={view === mode ? 'active' : ''}
               aria-pressed={view === mode}
               aria-label={label}
               title={`${label} view`}
@@ -357,23 +319,27 @@ export function Toolbar(props: ToolbarProps) {
             </button>
           ))}
         </div>
-      </div>
-      <div className="toolbar-actions">
-        <SyncButtons {...props} />
         <button
           type="button"
-          className={`btn health-button ${healthOpen ? 'active' : ''}`}
+          className={`btn icon-only health-button ${healthOpen ? 'active' : ''}`}
+          aria-label={problemCount > 0 ? `Health, ${problemCount} to look at` : 'Health'}
           aria-pressed={healthOpen}
           title={problemCount > 0 ? `Repository health: ${problemCount} to look at` : 'Repository health'}
           onClick={props.onToggleHealth}
         >
           <PulseIcon />
-          <span>Health</span>
-          {problemCount > 0 && <span className="count-badge warn">{problemCount}</span>}
+          {problemCount > 0 && <span className="corner-badge">{problemCount > 99 ? '99+' : problemCount}</span>}
         </button>
-        {view !== 'list' && (
-          <StylePicker value={props.graphStyle} dark={props.dark} onChange={props.onGraphStyleChange} />
-        )}
+        <button
+          type="button"
+          className={`btn icon-only ${settingsOpen ? 'active' : ''}`}
+          aria-label="Settings"
+          aria-pressed={settingsOpen}
+          title="Settings: theme, graph style and mouse wheel"
+          onClick={props.onToggleSettings}
+        >
+          <SettingsIcon />
+        </button>
         <MoreMenu {...props} />
       </div>
     </div>

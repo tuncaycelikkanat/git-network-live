@@ -39,7 +39,7 @@ afterEach(() => {
   }
 });
 
-describe('all 12 finding rules on a real git repository', () => {
+describe('all finding rules on a real git repository', () => {
   it('triggers every single built-in rule end-to-end with zero redundant noise', async () => {
     const bareRemote = makeDir('gnl-all12-remote-');
     git(bareRemote, ['init', '--bare', '-q', '-b', 'main']);
@@ -170,7 +170,26 @@ describe('all 12 finding rules on a real git repository', () => {
     git(repo, ['push', '-q', 'origin', '--delete', 'feat/gone-remote']);
     git(repo, ['fetch', '-q', '--prune', 'origin']);
 
-    // 12. conflict-forecast (branch modifying the same line of app.txt as main)
+    // 12. secret-in-history (committed, then removed again)
+    git(repo, ['switch', '-q', 'main']);
+    writeFileSync(join(repo, 'server.pem'), 'dummy\n');
+    git(repo, ['add', 'server.pem']);
+    git(repo, ['commit', '-q', '-m', 'add certificate']);
+    git(repo, ['rm', '-q', 'server.pem']);
+    git(repo, ['commit', '-q', '-m', 'remove certificate']);
+
+    // 13. merge-lost-changes (the merge keeps a new file but drops the edit to skew.txt)
+    git(repo, ['switch', '-q', '-c', 'feat/half-lost']);
+    writeFileSync(join(repo, 'skew.txt'), 'skewed\nedited on the branch\n');
+    writeFileSync(join(repo, 'kept.txt'), 'kept\n');
+    git(repo, ['add', 'skew.txt', 'kept.txt']);
+    git(repo, ['commit', '-q', '-m', 'two changes']);
+    git(repo, ['switch', '-q', 'main']);
+    git(repo, ['merge', '-q', '--no-ff', '--no-commit', 'feat/half-lost']);
+    git(repo, ['checkout', '-q', 'HEAD', '--', 'skew.txt']);
+    git(repo, ['commit', '-q', '-m', 'merge half-lost']);
+
+    // 14. conflict-forecast (branch modifying the same line of app.txt as main)
     git(repo, ['switch', '-q', '-c', 'feat/conflict', 'main']);
     writeFileSync(join(repo, 'app.txt'), 'line1-branch\nline2\n');
     git(repo, ['add', 'app.txt']);
@@ -179,6 +198,17 @@ describe('all 12 finding rules on a real git repository', () => {
     writeFileSync(join(repo, 'app.txt'), 'line1-main\nline2\n');
     git(repo, ['add', 'app.txt']);
     git(repo, ['commit', '-q', '-m', 'main edits line1']);
+
+    // 15. branches-conflict (another branch edits the same line)
+    git(repo, ['switch', '-q', '-c', 'feat/rival', 'main~1']);
+    writeFileSync(join(repo, 'app.txt'), 'line1-rival\nline2\n');
+    git(repo, ['commit', '-q', '-am', 'rival edits line1']);
+    git(repo, ['switch', '-q', 'main']);
+
+    // 16. secret-in-file (made up, and put together here so that no scanner takes it for a real one)
+    writeFileSync(join(repo, 'src-config.js'), `const token = '${'gh' + 'p_'}q7Rt2LmXw9ZbK4vNc8HsJ1dFgY6uPaE3oTiC';\n`);
+    git(repo, ['add', 'src-config.js']);
+    git(repo, ['commit', '-q', '-m', 'add config']);
 
     const snapshot = await collectRepoSnapshot(repo, { limit: 200 });
     const base = analyzeSnapshot(snapshot);

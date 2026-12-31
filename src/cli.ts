@@ -1,6 +1,5 @@
 import { parseArgs } from 'util';
 import {
-  analyzeSnapshot,
   buildHealthReport,
   meetsSeverity,
   paginateFindings,
@@ -11,6 +10,7 @@ import {
 } from './findings';
 import { runDeepScan } from './deepScan';
 import { openRepository } from './repoAccess';
+import { analyzeRepository } from './historyScan';
 import { collectRepoSnapshot } from './snapshotCollector';
 import { getPackageVersion, safeErrorText, startMcpStdioServer } from './mcpServer';
 
@@ -142,7 +142,7 @@ export async function runCli(
         : parsePositiveIntFlag(values.limit, '--limit', 2000, 10_000);
     const { repoPath, git } = await openRepository(values.repo);
     const snapshot = await collectRepoSnapshot(repoPath, { limit: scanLimit, git });
-    const base = analyzeSnapshot(snapshot);
+    const base = await analyzeRepository(snapshot, git);
     let findings = base.findings;
     let skipped = base.skipped;
     if (values.deep) {
@@ -150,7 +150,12 @@ export async function runCli(
       findings = sortFindings([...findings, ...deep.findings]);
       skipped = [...skipped, ...deep.skipped];
     } else {
-      skipped = [...skipped, { rule: 'tree-scan', why: 'opt_in' }, { rule: 'conflict-forecast', why: 'opt_in' }];
+      skipped = [
+        ...skipped,
+        { rule: 'tree-scan', why: 'opt_in' },
+        { rule: 'history-scan', why: 'opt_in' },
+        { rule: 'conflict-forecast', why: 'opt_in' },
+      ];
     }
 
     if (command === 'health') {

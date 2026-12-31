@@ -3,12 +3,7 @@ import type { Finding } from './findings';
 export const BUILTIN_THEME_IDS = [
   'github-dark',
   'github-light',
-  'tokyo-night',
-  'catppuccin-mocha',
-  'nord',
   'dracula',
-  'gruvbox-dark',
-  'solarized-light',
   'strawberry-milk',
   'cherry-night',
   'high-contrast',
@@ -30,6 +25,9 @@ export interface Author {
   colorLight: string;
   commitCount: number;
 }
+
+/** Lines a commit added and deleted. */
+export type LineCounts = [added: number, deleted: number];
 
 export interface Commit {
   sha: string;
@@ -140,8 +138,8 @@ export type HostToWebview =
   | { type: 'working'; state: WorkingState }
   /** Predicted result of merging each local branch into `base`. Keys are branch names. */
   | { type: 'forecast'; base: string; results: Record<string, BranchForecast> }
-  /** Changed lines per commit. Commits that could not be counted are missing. */
-  | { type: 'commitSizes'; sizes: Record<string, number> }
+  /** Changed lines of each commit. Commits that could not be counted are missing. */
+  | { type: 'commitSizes'; sizes: Record<string, LineCounts> }
   | { type: 'repos'; repos: RepoChoice[]; current: string }
   | { type: 'loadError'; message: string }
   | {
@@ -167,6 +165,8 @@ export type HostToWebview =
       deepScanned?: boolean;
       deepScanning?: boolean;
       deepSkipped?: string[];
+      /** Tips of the branches that the findings name, which can be older than the loaded commits. */
+      branchTips?: Record<string, string>;
     }
   | { type: 'searchResults'; query: string; commits: Commit[]; truncated: boolean; failed?: boolean }
   | { type: 'toast'; message: string; level: 'info' | 'warn' | 'error' }
@@ -211,6 +211,8 @@ export type WebviewToHost =
   | { type: 'openScm' }
   /** Open the working-tree version of a file. */
   | { type: 'openFile'; path: string }
+  /** Open a file that a finding names. Where it is not in the working tree, show it as of `sha` or the default branch. */
+  | { type: 'openFound'; path: string; line?: number; sha?: string }
   /** Open a page under `webUrl`: a commit, an issue mentioned in a message, or a new pull request for a branch. */
   | { type: 'openWeb'; page: 'commit' | 'issue' | 'pullRequest'; value: string }
   | { type: 'saveView'; view: string }
@@ -313,6 +315,12 @@ export function isWebviewToHost(value: unknown): value is WebviewToHost {
       return isNonEmptyStr(msg.root, 4096);
     case 'openFile':
       return isNonEmptyStr(msg.path, 4096);
+    case 'openFound':
+      return (
+        isNonEmptyStr(msg.path, 4096) &&
+        (msg.line === undefined || (Number.isSafeInteger(msg.line) && Number(msg.line) > 0)) &&
+        (msg.sha === undefined || isSha(msg.sha))
+      );
     case 'openWeb':
       return (
         (msg.page === 'commit' && isSha(msg.value)) ||

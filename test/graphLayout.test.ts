@@ -12,7 +12,6 @@ import {
   nodeRadius,
   placeRailNames,
   placeRefLabels,
-  verticalScale,
   type GraphLayout,
   type LayoutCommit,
 } from '../src/graphLayout';
@@ -841,6 +840,9 @@ describe('graph shapes', () => {
 
   it('reads branch names from merge subjects', () => {
     expect(branchNameFromMerge("Merge branch 'fix/a' into develop", 1)).toBe('fix/a');
+    expect(branchNameFromMerge('merge: be/v2-routes into develop', 1)).toBe('be/v2-routes');
+    expect(branchNameFromMerge('merge: fix flaky refused-port test in executor', 1)).toBeUndefined();
+    expect(branchNameFromMerge('Merge CI test determinism fix into main', 1)).toBeUndefined();
     expect(branchNameFromMerge("Merge remote-tracking branch 'origin/fix/a'", 1)).toBe('fix/a');
     expect(branchNameFromMerge('Merge pull request #12 from someone/fix/a', 1)).toBe('fix/a');
     expect(branchNameFromMerge('Merged in fix/a (pull request #3)', 1)).toBe('fix/a');
@@ -852,14 +854,14 @@ describe('graph shapes', () => {
     const layout = buildGraphLayout(busy(), { layoutMode: 'branch' });
     const labels = placeRefLabels(layout, { k, headSha: id('late'), currentBranch: 'main' });
     expect(labels.find((label) => label.sha === id('late'))?.chips[0]).toMatchObject({ name: 'main', current: true });
-    // Branches keep their names when zoomed out. The few that are merged on have no free rail beside the tip.
-    if (k < 1) expect(labels.length).toBeGreaterThanOrEqual(21);
+    // Branches keep their names until their rails are closer together than the names are tall. The few that are merged on have no free rail beside the tip.
+    if (k < 1 && k > 0.35) expect(labels.length).toBeGreaterThanOrEqual(21);
     const radius = nodeRadius(k);
     const half = labelHeight(k) / 2 - 0.5;
     for (const [i, a] of labels.entries()) {
       for (const node of layout.nodes.values()) {
         const apart =
-          Math.abs(node.y * verticalScale(k) - a.y) >= radius + half ||
+          Math.abs(node.y * k - a.y) >= radius + half ||
           node.x * k + radius <= a.x ||
           node.x * k - radius >= a.x + a.width;
         if (a.sha !== id('late')) expect(apart, `${a.chips[0].name} over ${node.sha}`).toBe(true);
@@ -867,6 +869,26 @@ describe('graph shapes', () => {
       for (const b of labels.slice(i + 1)) {
         expect(Math.abs(a.y - b.y) >= half * 2 || a.x + a.width <= b.x || b.x + b.width <= a.x).toBe(true);
       }
+    }
+  });
+
+  it('keeps a branch in one piece when its commits were made in the same second', () => {
+    for (const [older, newer] of [
+      ['1', '9'],
+      ['9', '1'],
+    ]) {
+      const layout = buildGraphLayout(
+        [
+          make('m', ['a', newer], 3, ['develop'], 'merge: fix/a into develop'),
+          make(newer, [older], 2),
+          make(older, ['a'], 2),
+          make('a', [], 1),
+        ],
+        { layoutMode: 'branch' },
+      );
+      expect(layout.segments).toHaveLength(2);
+      expect(layout.nodes.get(id(older))!.y).toBe(layout.nodes.get(id(newer))!.y);
+      expect(layout.segments.find((segment) => segment.inferred)?.label).toBe('fix/a');
     }
   });
 

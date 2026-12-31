@@ -1,7 +1,7 @@
 import { resolve as resolvePath } from 'path';
 import { assertRev, assertSha } from './gitNames';
 import { GitError, runGit, type GitRunOptions } from './gitRunner';
-import type { FileChange } from './types';
+import type { FileChange, LineCounts } from './types';
 
 export interface RawCommit {
   sha: string;
@@ -610,12 +610,12 @@ export async function getCommitFiles(repoPath: string, sha: string): Promise<Fil
   return mergeChanges(parseNameStatusZ(statusOutput), parseNumstatZ(numstatOutput));
 }
 
-/** Added plus deleted lines per commit, against its first parent. */
+/** Added and deleted lines per commit, against its first parent. */
 export async function getCommitSizes(
   repoPath: string,
   shas: string[],
   signal?: AbortSignal,
-): Promise<Record<string, number>> {
+): Promise<Record<string, LineCounts>> {
   shas.forEach(assertSha);
   if (shas.length === 0) return {};
   // Not worth a download: in a partial clone this fails and the graph draws every commit alike.
@@ -635,12 +635,12 @@ export async function getCommitSizes(
     ],
     { signal, timeout: 60_000 },
   );
-  const sizes: Record<string, number> = {};
+  const sizes: Record<string, LineCounts> = {};
   for (const block of output.split('\0')) {
     const sha = block.slice(0, block.search(/\s|$/));
     if (!SHA_RE.test(sha)) continue;
     const count = (pattern: RegExp) => Number(pattern.exec(block)?.[1] ?? 0);
-    sizes[sha] = count(/(\d+) insertions?\(\+\)/) + count(/(\d+) deletions?\(-\)/);
+    sizes[sha] = [count(/(\d+) insertions?\(\+\)/), count(/(\d+) deletions?\(-\)/)];
   }
   return sizes;
 }

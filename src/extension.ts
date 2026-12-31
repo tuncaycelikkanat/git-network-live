@@ -27,8 +27,9 @@ import { webPageUrl, webUrlFromRemote } from './webLinks';
 import { GitError, setGitBinary } from './gitRunner';
 import { AuthorRegistry } from './authorNormalizer';
 import { DiffContentProvider, DIFF_SCHEME } from './diffContentProvider';
-import { analyzeSnapshot, sortFindings, type Finding, type RepoSnapshot } from './findings';
+import { sanitizeUntrusted, sortFindings, type Finding, type RepoSnapshot } from './findings';
 import { runDeepScan } from './deepScan';
+import { analyzeRepository } from './historyScan';
 import { collectRepoSnapshot } from './snapshotCollector';
 import { createGraphPanel } from './webviewPanel';
 import {
@@ -44,6 +45,7 @@ import {
   type ThemePreference,
   type WebviewToHost,
   type WorkingState,
+  type LineCounts,
 } from './types';
 
 interface PanelState {
@@ -71,6 +73,7 @@ let panelState: PanelState | null = null;
 const fileCache = new LRUCache<string, FileChange[]>(200);
 const compareCache = new LRUCache<string, FileChange[]>(200);
 const cachedFindingsByRepo = new Map<string, Finding[]>();
+const defaultTipByRepo = new Map<string, string>();
 const deepScanByRepo = new Map<string, { fingerprint: string; findings: Finding[]; skipped: string[] }>();
 const deepScansRunning = new Set<string>();
 let searchAbort: AbortController | null = null;
@@ -901,7 +904,7 @@ async function sendCommitSizes(shas: string[]): Promise<void> {
   const abort = new AbortController();
   sizesAbort = abort;
   const gen = sessionGen;
-  let sizes: Record<string, number> = {};
+  let sizes: Record<string, LineCounts> = {};
   try {
     sizes = await getCommitSizes(panelState.repoRoot, shas, abort.signal);
   } catch (error) {
@@ -958,6 +961,31 @@ async function openWorkingFile(repoRoot: string, relativePath: string, state?: C
   }
 }
 
+async function openFoundFile(repoRoot: string, relativePath: string, line?: number, sha?: string): Promise<void> {
+  const full = await insideRepo(repoRoot, relativePath);
+  const inWorkingTree = full !== null && (await lstat(full).catch(() => null)) !== null;
+  const revision = sha ?? defaultTipByRepo.get(repoRoot);
+  try {
+    if (inWorkingTree) {
+      const at = line === undefined ? null : new vscode.Range(line - 1, 0, line - 1, 0);
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(full), at ? { selection: at } : undefined);
+      return;
+    }
+    if (!full || !revision) throw new Error('not found');
+    diffProvider.setRepoRoot(repoRoot);
+    const uri = vscode.Uri.from({
+      scheme: DIFF_SCHEME,
+      authority: 'right',
+      path: `/${relativePath.replace(/^\/+/, '')}`,
+      query: JSON.stringify({ repo: repoRoot, a: '', b: revision, path: relativePath }),
+    });
+    const label = sanitizeLabel(`${path.posix.basename(relativePath)} (${revision.slice(0, 8)})`);
+    await vscode.commands.executeCommand('vscode.open', uri, undefined, label);
+  } catch {
+    panel?.webview.postMessage({ type: 'toast', message: `Could not open ${relativePath}`, level: 'warn' });
+  }
+}
+
 const VIEW_KEY = 'gitNetworkLive.view';
 const SUPPRESSED_KEY_PREFIX = 'gitNetworkLive.suppressed.';
 const suppressedByRepo = new Map<string, Set<string>>();
@@ -979,7 +1007,8 @@ async function saveSuppressedSet(repoRoot: string, set: Set<string>): Promise<vo
 }
 
 function refFingerprint(snapshot: RepoSnapshot): string {
-  // The deep scan reads only the default branch and local branches, so fetched refs and tags do not outdate it.
+  // The deep scan is mostly about the default branch and local branches. It also compares these with remote branches, but
+  // a fetch must not throw away a slow scan, so fetched refs and tags do not outdate it.
   const refs = snapshot.refs
     .filter((ref) => ref.kind === 'local')
     .map((ref) => `${ref.name}:${ref.sha}`)
@@ -987,24 +1016,42 @@ function refFingerprint(snapshot: RepoSnapshot): string {
   return [snapshot.defaultBranch ?? '', snapshot.defaultSha ?? '', ...refs].join('\n');
 }
 
+/** Where the branches are that the findings name. Local names win over remote ones. */
+function tipsOfNamedBranches(findings: Finding[], refs: RepoSnapshot['refs']): Record<string, string> {
+  const named = new Set(
+    findings.flatMap(({ untrusted }) => [untrusted.branch, untrusted.branches, untrusted.conflicts_with].flat()),
+  );
+  const tips = new Map<string, string>();
+  for (const kind of ['remote', 'local']) {
+    for (const ref of refs) {
+      const name = sanitizeUntrusted(ref.name);
+      if (ref.kind === kind && named.has(name)) tips.set(name, ref.sha);
+    }
+  }
+  return Object.fromEntries(tips);
+}
+
 async function sendFindings(repoRoot: string, gen = sessionGen): Promise<void> {
   if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
   try {
     const snapshot = await collectRepoSnapshot(repoRoot, { limit: Math.max(settings.initialCommits, 2000) });
     if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
-    const base = analyzeSnapshot(snapshot).findings;
+    const base = (await analyzeRepository(snapshot)).findings;
+    if (disposed || gen !== sessionGen || !panel || panelState?.repoRoot !== repoRoot) return;
     // Deep results stay valid across refreshes until a ref moves.
     const deep = deepScanByRepo.get(repoRoot);
     const deepScanned = deep !== undefined && deep.fingerprint === refFingerprint(snapshot);
     if (deep && !deepScanned) deepScanByRepo.delete(repoRoot);
     const findings = deepScanned ? sortFindings([...base, ...deep.findings]) : base;
     cachedFindingsByRepo.set(repoRoot, findings);
+    if (snapshot.defaultSha) defaultTipByRepo.set(repoRoot, snapshot.defaultSha);
     panel.webview.postMessage({
       type: 'findings',
       findings,
       suppressed: Array.from(getSuppressedSet(repoRoot)),
       deepScanned,
       deepSkipped: deepScanned ? deep.skipped : [],
+      branchTips: tipsOfNamedBranches(findings, snapshot.refs),
       deepScanning: deepScansRunning.has(repoRoot),
     });
   } catch (error) {
@@ -1138,6 +1185,9 @@ async function handleWebviewMessage(message: WebviewToHost): Promise<void> {
       return;
     case 'openFile':
       await openWorkingFile(repoRoot, message.path);
+      return;
+    case 'openFound':
+      await openFoundFile(repoRoot, message.path, message.line, message.sha);
       return;
     case 'openScm':
       await vscode.commands.executeCommand('workbench.view.scm');

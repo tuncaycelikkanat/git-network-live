@@ -6,40 +6,28 @@ import {
   fitText,
   nodeRadius,
   OVERVIEW_ZOOM,
+  lineWeight,
   roundedPath,
-  verticalScale,
   type GraphLayout,
   type LabelOptions,
   type LayoutEdge,
   type LayoutNode,
   type LayoutSegment,
   type RefChip,
+  type RefLabel,
 } from '../src/graphLayout';
+import type { LineCounts } from '../src/types';
 import { initials } from './utils';
 
 export const GRAPH_STYLES = [
   { id: 'classic', label: 'Classic', group: 'Standard' },
-  { id: 'rings', label: 'Rings', group: 'Standard' },
-  { id: 'curves', label: 'Curves', group: 'Standard' },
+  { id: 'river', label: 'River', group: 'Standard' },
   { id: 'metro', label: 'Metro map', group: 'Standard' },
   { id: 'circuit', label: 'Circuit board', group: 'Standard' },
-  { id: 'thin', label: 'Thin lines', group: 'Standard' },
-  { id: 'mono', label: 'Single color', group: 'Standard' },
-  { id: 'terminal', label: 'Terminal', group: 'Standard' },
-  { id: 'bars', label: 'Branch bars', group: 'Informative' },
-  { id: 'spine', label: 'Spine', group: 'Informative' },
-  { id: 'trail', label: 'Path to HEAD', group: 'Informative' },
-  { id: 'people', label: 'People', group: 'Informative' },
-  { id: 'cards', label: 'Message cards', group: 'Informative' },
-  { id: 'sized', label: 'Sized dots', group: 'Informative' },
-  { id: 'heat', label: 'Heat blocks', group: 'Informative' },
-  { id: 'flow', label: 'Flow', group: 'Informative' },
+  { id: 'cards', label: 'Message cards', group: 'Standard' },
   { id: 'hearts', label: 'Hearts', group: 'Cute' },
   { id: 'cats', label: 'Cats', group: 'Cute' },
   { id: 'bunnies', label: 'Bunnies', group: 'Cute' },
-  { id: 'bears', label: 'Bears', group: 'Cute' },
-  { id: 'paws', label: 'Paws', group: 'Cute' },
-  { id: 'flowers', label: 'Flowers', group: 'Cute' },
 ] as const;
 
 export type GraphStyleId = (typeof GRAPH_STYLES)[number]['id'];
@@ -48,7 +36,7 @@ export const DEFAULT_GRAPH_STYLE: GraphStyleId = 'classic';
 export const isGraphStyle = (value: unknown): value is GraphStyleId => GRAPH_STYLES.some((style) => style.id === value);
 
 interface StyleSpec {
-  route: 'round' | 'cut' | 'curve' | 'square';
+  route: 'round' | 'cut' | 'curve';
   /** Width in pixels of a branch, and of the connectors between branches. */
   line: number;
   link: number;
@@ -62,43 +50,29 @@ interface StyleSpec {
   halfHeight?: number;
   mono?: boolean;
   arrows?: boolean;
+  /** The name of a finished branch hangs below the middle of the branch. */
+  below?: boolean;
   /** Needs the number of changed lines of every commit. */
   sizes?: boolean;
-  dash?: string;
 }
 
 const CUTE: StyleSpec = { route: 'curve', line: 3, link: 2.5, stretch: [1, 1.15] };
 
 const SPECS: Record<GraphStyleId, StyleSpec> = {
   classic: { route: 'round', line: 2, link: 1.75, stretch: [1, 1.4], upright: true, arrows: true },
-  rings: { route: 'round', line: 2, link: 1.5 },
-  curves: { route: 'curve', line: 2.25, link: 2.25 },
+  river: { route: 'curve', line: 3, link: 2, stretch: [1.9, 1.5], below: true, sizes: true },
   metro: { route: 'cut', line: 7, link: 7, stretch: [1, 1.2] },
   circuit: { route: 'cut', line: 2.5, link: 2.5, stretch: [1, 1.1], mono: true },
-  thin: { route: 'round', line: 1.25, link: 1.25 },
-  mono: { route: 'round', line: 1.5, link: 1.5 },
-  terminal: { route: 'square', line: 1.25, link: 1.25, mono: true },
-  bars: { route: 'round', line: 1.5, link: 1.5, stretch: [1, 1.1] },
-  spine: { route: 'curve', line: 4, link: 2.5, stretch: [1, 1.15] },
-  trail: { route: 'round', line: 1.5, link: 1.5 },
-  people: { route: 'round', line: 2, link: 2, stretch: [1, 1.15] },
   cards: { route: 'round', line: 2.5, link: 2, stretch: [2.6, 1.7], above: true, halfHeight: 18 },
-  sized: { route: 'round', line: 1.75, link: 1.75, stretch: [1, 1.15], sizes: true },
-  heat: { route: 'cut', line: 1.5, link: 1.5, stretch: [1, 1.15], sizes: true },
-  flow: { route: 'curve', line: 8, link: 8, stretch: [1, 1.4], sizes: true },
   hearts: CUTE,
   cats: CUTE,
   bunnies: { ...CUTE, stretch: [1, 1.25], halfHeight: 17 },
-  bears: CUTE,
-  paws: { ...CUTE, line: 3.5, link: 3.5, dash: '0.1 7' },
-  flowers: CUTE,
 };
 
 export const styleSpec = (id: GraphStyleId): StyleSpec => SPECS[id];
 export const isCute = (id: GraphStyleId) => GRAPH_STYLES.some((style) => style.id === id && style.group === 'Cute');
 /** Styles with room between their marks draw names as plain text instead of boxes. */
-export const labelClass = (id: GraphStyleId) =>
-  isCute(id) ? 'has-pills' : id === 'classic' || id === 'rings' ? '' : 'has-plain-names';
+export const labelClass = (id: GraphStyleId) => (isCute(id) ? 'has-pills' : id === 'classic' ? '' : 'has-plain-names');
 
 const PASTEL_DARK = ['#ffd6e7', '#8ecbff', '#9be3b8', '#cdb2ff', '#ffd48a', '#ff9ecb', '#8fe3e0', '#ffa7a0'];
 const PASTEL_LIGHT = ['#b03a6b', '#2f7fbf', '#2b8a59', '#8357c5', '#a86a10', '#cf3b85', '#1b8585', '#cc4a42'];
@@ -120,7 +94,6 @@ export function styleLayout(
   const spec = SPECS[id];
   const [sx, sy] = spec.stretch ?? [1, 1];
   const cute = isCute(id);
-  if (sx === 1 && sy === 1 && !cute && spec.route === 'round') return layout;
 
   const recolor = <T extends Colored>(item: T): T => {
     const index = cute ? BRANCH_COLORS_DARK.indexOf(item.color) : -1;
@@ -172,7 +145,7 @@ export function styleLayout(
     };
   };
 
-  const placed = place(0, 0);
+  const placed = spec.below && layout.mode === 'branch' ? shallow(place(0, 0)) : place(0, 0);
   if (!spec.upright || !labels || layout.nodes.size === 0) return placed;
   // Names that hang out of the graph need room, or they could not be scrolled into view.
   let top = 0;
@@ -182,8 +155,95 @@ export function styleLayout(
       top = Math.max(top, 6 - y);
       bottom = Math.max(bottom, y + length + 6 - placed.height);
     }
+    // The count of further names, centered on this height.
+    if (label.more) {
+      top = Math.max(top, 10 - label.more.y);
+      bottom = Math.max(bottom, label.more.y + 10 - placed.height);
+    }
   }
   return place(Math.ceil(top), Math.ceil(bottom));
+}
+
+const STREAM_TOP = 44;
+const STREAM_GAP = 70;
+
+/**
+ * Moves side branches as close to the main streams as they fit, the short ones first, like nested brackets.
+ * Curves need no room of their own between the rails, so far fewer rows are enough than for square corners.
+ */
+function shallow(layout: GraphLayout): GraphLayout {
+  const { branches, branchOf } = topology(layout);
+  const drawn = branches.filter((branch) => branch.nodes.length > 0);
+  if (drawn.length === 0) return layout;
+  const rowOf = new Map<Branch, number>();
+  const headOf = new Map<Branch, Branch>();
+  for (const branch of [...drawn].sort((a, b) => a.nodes[0].x - b.nodes[0].x)) {
+    if (!headOf.has(branch)) for (const mate of rowmates(branch)) headOf.set(mate, branch);
+  }
+  const span = (head: Branch) => {
+    const start = Math.min(head.parent?.x ?? Infinity, head.nodes[0].x);
+    const branch = rowmates(head).at(-1)!;
+    const tip = branch.nodes.at(-1)!;
+    // The name of an open branch stands to the right of its last commit.
+    const end = branch.target
+      ? Math.max(branch.target.x, branch.segment.maxX)
+      : tip.x + (tip.refs.length > 0 ? 260 : 12);
+    return [start, end] as const;
+  };
+  const taken: Array<Array<readonly [number, number]>> = [];
+  const settle = (branch: Branch, first: number): number => {
+    const [start, end] = span(branch);
+    let row = first;
+    // A row is free again as soon as the branch on it has ended.
+    while (taken[row]?.some(([from, to]) => start < to && from < end)) row += 1;
+    (taken[row] ??= []).push([start, end]);
+    for (const mate of rowmates(branch)) rowOf.set(mate, row);
+    return row;
+  };
+  const place = (branch: Branch, seen: Set<Branch>): number => {
+    const known = rowOf.get(branch);
+    if (known !== undefined) return known;
+    const head = headOf.get(branch)!;
+    if (head !== branch) return place(head, seen);
+    seen.add(branch);
+    const parent = branch.parent && branchOf.get(branch.parent.sha);
+    return settle(branch, parent && !seen.has(parent) ? place(parent, seen) + 1 : 0);
+  };
+  const length = (branch: Branch) => span(branch)[1] - span(branch)[0];
+  for (const branch of drawn.filter(isTrunk).sort((a, b) => a.segment.y - b.segment.y)) settle(branch, 0);
+  for (const branch of drawn
+    .filter((item) => !isTrunk(item) && headOf.get(item) === item)
+    .sort((a, b) => length(a) - length(b)))
+    place(branch, new Set());
+
+  const yOf = (branch: Branch) => STREAM_TOP + rowOf.get(branch)! * STREAM_GAP;
+  const moved = new Map<LayoutSegment, number>(drawn.map((branch) => [branch.segment, yOf(branch)]));
+  const nodes = new Map<string, LayoutNode>();
+  for (const node of layout.nodes.values()) {
+    const branch = branchOf.get(node.sha);
+    nodes.set(node.sha, branch ? { ...node, y: yOf(branch) } : node);
+  }
+  return {
+    ...layout,
+    nodes,
+    segments: layout.segments.map((segment) => ({ ...segment, y: moved.get(segment) ?? segment.y })),
+    stubs: layout.stubs.map((stub) => {
+      const branch = drawn.find(({ segment, nodes: [first] }) => segment.y === stub.y && first.x >= stub.x - 1);
+      return branch ? { ...stub, y: yOf(branch) } : stub;
+    }),
+    edges: layout.edges.map((edge) => {
+      const from = nodes.get(edge.from)!;
+      const to = nodes.get(edge.to)!;
+      const points =
+        edge.kind === 'straight'
+          ? [from.x, from.y, to.x, to.y]
+          : edge.kind === 'fork'
+            ? [from.x, from.y, from.x, to.y, to.x, to.y]
+            : [from.x, from.y, to.x, from.y, to.x, to.y];
+      return { ...edge, points, path: route('curve', edge.kind, points, from, to) };
+    }),
+    height: STREAM_TOP + Math.max(...rowOf.values()) * STREAM_GAP + 54,
+  };
 }
 
 function cutPath(points: number[], size: number): string {
@@ -208,7 +268,6 @@ function route(
 ): string {
   if (shape === 'round') return roundedPath(points);
   if (shape === 'cut') return cutPath(points, 9);
-  if (shape === 'square') return cutPath(points, 0);
   // Three corners is the plain route. A longer one avoids other commits, so it keeps its shape.
   if (kind === 'straight' || points.length !== 6) return roundedPath(points, 14);
   const reach = Math.min(40, to.x - from.x);
@@ -226,6 +285,8 @@ export interface Branch {
   nodes: LayoutNode[];
   parent?: LayoutNode;
   target?: LayoutNode;
+  /** The branch that goes on from the last commit of this one, when this one was not merged itself. */
+  next?: Branch;
   /** A finished side branch: it starts and ends on another branch. */
   merged: boolean;
 }
@@ -233,8 +294,6 @@ export interface Branch {
 interface Topology {
   branchOf: Map<string, Branch>;
   branches: Branch[];
-  /** First parent of every commit that has one here. */
-  parentOf: Map<string, string>;
   /** Commits where branches meet. */
   junctions: Set<string>;
   /** Distance to the next commit on the same rail. */
@@ -249,7 +308,6 @@ export function topology(layout: GraphLayout): Topology {
   const result: Topology = {
     branchOf: new Map(),
     branches: layout.segments.map((segment) => ({ segment, nodes: [], merged: false })),
-    parentOf: new Map(),
     junctions: new Set(),
     roomAfter: new Map(),
   };
@@ -266,17 +324,15 @@ export function topology(layout: GraphLayout): Topology {
     if (before) result.roomAfter.set(before.sha, node.x - before.x);
     lastOnRow.set(node.y, node);
     // The last branch that starts at or before the commit, because a rail is reused over time.
-    const branch = byRow
-      .get(node.y)
-      ?.filter(({ segment }) => segment.minX <= node.x && node.x <= segment.maxX)
-      .at(-1);
+    const near = byRow.get(node.y)?.filter(({ segment }) => segment.minX <= node.x && node.x <= segment.maxX);
+    // A branch begins at the commit it leaves, which may be the last one of the branch before it.
+    const branch = near?.filter(({ segment }) => segment.minX < node.x).at(-1) ?? near?.at(-1);
     if (!branch) continue;
     branch.nodes.push(node);
     result.branchOf.set(node.sha, branch);
   }
   const exits = new Map<Branch, number>();
   for (const edge of layout.edges) {
-    if (edge.kind !== 'merge') result.parentOf.set(edge.to, edge.from);
     if (edge.kind === 'fork') result.junctions.add(edge.from);
     if (edge.kind === 'merge') result.junctions.add(edge.to);
     const from = result.branchOf.get(edge.from);
@@ -287,6 +343,12 @@ export function topology(layout: GraphLayout): Topology {
       exits.set(from, (exits.get(from) ?? 0) + 1);
       if (from.nodes.at(-1)?.sha === edge.from) from.target = layout.nodes.get(edge.to);
     }
+  }
+  for (const branch of result.branches) {
+    const before = branch.parent && branch.nodes.length > 0 ? result.branchOf.get(branch.parent.sha) : undefined;
+    if (!before?.parent || before.target || before.nodes.at(-1) !== branch.parent) continue;
+    // Of several branches on top of it, the one that was merged goes on.
+    if (!before.next || (!before.next.target && branch.target)) before.next = branch;
   }
   for (const branch of result.branches) {
     // A branch that was merged more than once lives on.
@@ -328,14 +390,15 @@ export interface StyleScene {
   ink: Ink;
   headSha: string | null;
   /** Changed lines per commit, for the styles that show them. */
-  sizes: Record<string, number> | null;
+  sizes: Record<string, LineCounts> | null;
   measure?: (text: string) => number;
 }
 
 export interface Mark {
-  tag: 'circle' | 'ellipse' | 'rect' | 'path' | 'text';
+  tag: 'circle' | 'ellipse' | 'rect' | 'path' | 'text' | 'linearGradient' | 'stop';
   attrs: Record<string, string | number>;
   text?: string;
+  children?: Mark[];
 }
 
 const pick = (scene: StyleScene, item: Colored) => {
@@ -347,120 +410,143 @@ const railColor = (scene: StyleScene, node: LayoutNode) =>
   pick(scene, { color: node.railColor, colorLight: node.railColorLight });
 const authorColor = (scene: StyleScene, node: LayoutNode) => pick(scene, node);
 
-const sizeOf = (scene: StyleScene, sha: string) => Math.log2(1 + (scene.sizes?.[sha] ?? 15));
+const sizeOf = (scene: StyleScene, sha: string) => {
+  const [added, deleted] = scene.sizes?.[sha] ?? [15, 0];
+  return Math.log2(1 + added + deleted);
+};
 
 export interface EdgePaint {
   color: string;
   width: number;
-  dash?: string;
   opacity?: number;
   round?: boolean;
 }
 
-/** First-parent history of HEAD. */
-function trailOf(scene: StyleScene): Set<string> {
-  const { parentOf } = topology(scene.layout);
-  const trail = new Set<string>();
-  let sha = scene.headSha ?? undefined;
-  while (sha && !trail.has(sha)) {
-    trail.add(sha);
-    sha = parentOf.get(sha);
-  }
-  return trail;
-}
-
 /** Returns how to draw each connection, or null where something else stands in for it. */
 export function edgePainter(scene: StyleScene): (edge: LayoutEdge) => EdgePaint | null {
-  const { id, layout, ink } = scene;
+  const { id, layout } = scene;
   const spec = SPECS[id];
   const width = (edge: LayoutEdge) => (edge.kind === 'straight' ? spec.line : spec.link);
   const plain = (edge: LayoutEdge): EdgePaint => ({ color: pick(scene, edge), width: width(edge) });
   switch (id) {
     case 'metro':
       return (edge) => ({ ...plain(edge), round: true });
-    case 'thin': {
-      const current = scene.headSha ? topology(layout).branchOf.get(scene.headSha) : undefined;
-      return (edge) =>
-        current && branchOfEdge(layout, edge) === current
-          ? { color: ink.accent, width: edge.kind === 'straight' ? 2 : 1.25 }
-          : { color: ink.muted, width: 1.25, opacity: 0.6 };
-    }
-    case 'mono':
+    case 'river':
       return (edge) => {
         const branch = branchOfEdge(layout, edge);
-        if (branch?.merged) return { color: ink.muted, width: 1.5, dash: '4 4' };
-        const main = branch?.segment.rail === 0 && edge.kind === 'straight';
-        return { color: main ? ink.strong : ink.muted, width: main ? 4 : 1.75 };
+        const drawn =
+          branch &&
+          (edge.kind === 'straight' ||
+            (edge.kind === 'fork' && branch.parent?.sha === edge.from && branch.nodes[0]?.sha === edge.to) ||
+            (edge.kind === 'merge' && branch.target?.sha === edge.to && branch.nodes.at(-1)?.sha === edge.from));
+        return drawn ? null : { ...plain(edge), opacity: 0.7 };
       };
-    case 'people':
-    case 'heat':
-      return (edge) => ({ color: ink.muted, width: width(edge), opacity: 0.55 });
-    case 'bars':
-      return (edge) => {
-        const { branchOf } = topology(layout);
-        const inside =
-          edge.kind === 'straight' && branchOf.get(edge.from) && branchOf.get(edge.from) === branchOf.get(edge.to);
-        return inside ? null : { color: ink.muted, width: 1.5, opacity: 0.6 };
-      };
-    case 'spine':
-      return (edge) => (branchOfEdge(layout, edge)?.merged ? null : plain(edge));
-    case 'trail': {
-      const trail = trailOf(scene);
-      return (edge) =>
-        edge.kind !== 'merge' && trail.has(edge.to) && trail.has(edge.from)
-          ? { color: ink.accent, width: 4 }
-          : { color: ink.muted, width: 1.5, opacity: 0.45 };
-    }
-    case 'flow': {
-      const widths = new Map<Branch, number>();
-      return (edge) => {
-        const branch = branchOfEdge(layout, edge);
-        let size = branch && widths.get(branch);
-        if (branch && size === undefined) {
-          const total = branch.nodes.reduce((sum, node) => sum + (scene.sizes?.[node.sha] ?? 15), 0);
-          size = Math.round(Math.min(26, 2 + Math.log2(1 + total) * 1.8));
-          widths.set(branch, size);
-        }
-        return { color: pick(scene, edge), width: size ?? 6, opacity: 0.5 };
-      };
-    }
     default:
-      return (edge) => ({ ...plain(edge), ...(spec.dash ? { dash: spec.dash, round: true } : {}) });
+      return plain;
   }
 }
 
 /** Shapes behind the commits, in unpanned screen pixels. */
 export function backdrop(scene: StyleScene, k: number, left: number, right: number): Array<Mark & { key: string }> {
-  const { id, layout, ink } = scene;
-  if (k < OVERVIEW_ZOOM || (id !== 'bars' && id !== 'spine')) return [];
-  const ky = verticalScale(k);
-  const marks: Array<Mark & { key: string }> = [];
+  return scene.id === 'river' && k >= OVERVIEW_ZOOM ? riverMarks(scene, k, left, right) : [];
+}
+
+/** A branch that carries the history of others, and so is drawn like the main stream. */
+const isTrunk = (branch: Branch) => !branch.merged && (!branch.parent || branch.nodes.length >= 8);
+
+/** Starts and ends on another branch, so there is room for its name below it. */
+const isSide = (branch: Branch) => Boolean(branch.parent && (branch.target || branch.next)) && !isTrunk(branch);
+
+/** A branch and those that go on from it, which share one row. */
+function rowmates(branch: Branch): Branch[] {
+  const all = [branch];
+  for (let next = branch.next; next && !isTrunk(next) && !isTrunk(all.at(-1)!); next = next.next) all.push(next);
+  return all;
+}
+
+/** The course of a branch: out of its parent, along its own row and into the branch it ends in. */
+function streamOf({ segment, nodes, parent, target }: Branch, k: number) {
+  const y = segment.y * k;
+  const [x0, y0] = parent ? [parent.x * k, parent.y * k] : [nodes[0].x * k, y];
+  const [x1, y1] = target ? [target.x * k, target.y * k] : [nodes.at(-1)!.x * k, y];
+  const into = parent ? Math.min(72 * k, nodes[0].x * k - x0) : 0;
+  const out = target ? Math.min(72 * k, x1 - nodes.at(-1)!.x * k) : 0;
+  const d =
+    `M ${x0} ${y0}` +
+    (parent ? ` C ${x0 + into * 0.55} ${y0} ${x0 + into * 0.45} ${y} ${x0 + into} ${y}` : '') +
+    ` L ${x1 - out} ${y}` +
+    (target ? ` C ${x1 - out * 0.45} ${y} ${x1 - out * 0.55} ${y1} ${x1} ${y1}` : '');
+  return { d, x0, y0, x1, y1, y, into, out };
+}
+
+/** The streams as plain lines in layout coordinates, so that they keep their shape in the overview. */
+export function distantStreams(scene: StyleScene): Array<{ color: string; d: string; nodes: LayoutNode[] }> {
+  if (scene.id !== 'river') return [];
+  return topology(scene.layout)
+    .branches.filter((branch) => branch.nodes.length > 0)
+    .map((branch) => ({ color: pick(scene, branch.segment), d: streamOf(branch, 1).d, nodes: branch.nodes }));
+}
+
+/** Every branch as one stream that takes over the color of the branch it leaves, and gives it back where it ends. */
+function riverMarks(scene: StyleScene, k: number, left: number, right: number): Array<Mark & { key: string }> {
+  const { layout } = scene;
+  const weight = lineWeight(k);
+  const water: Array<Mark & { key: string }> = [];
+  const streams: Array<Mark & { key: string }> = [];
+  const trunks: Array<Mark & { key: string }> = [];
+  const stop = (offset: number, color: string, opacity = 1): Mark => ({
+    tag: 'stop',
+    attrs: { offset: Math.round(offset * 1000) / 1000, 'stop-color': color, 'stop-opacity': opacity },
+  });
   for (const branch of topology(layout).branches) {
-    const { segment, nodes, parent, target } = branch;
-    if (nodes.length === 0 || segment.maxX * k < left || segment.minX * k > right) continue;
+    const { segment, parent, target } = branch;
+    if (branch.nodes.length === 0) continue;
+    const { d, x0, y0, x1, y1, y, into, out } = streamOf(branch, k);
+    if (Math.max(x0, x1) < left || Math.min(x0, x1) > right) continue;
     const color = pick(scene, segment);
-    if (id === 'bars') {
-      const half = k < 0.75 ? 6 : 10;
-      const x = nodes[0].x * k - 10;
-      const box = { x, y: segment.y * ky - half, width: nodes.at(-1)!.x * k + 10 - x, height: half * 2, rx: 4 };
-      // An opaque base keeps connectors from showing through.
-      marks.push({ key: `${segment.sha}-base`, tag: 'rect', attrs: { ...box, fill: ink.bg } });
-      marks.push({ key: segment.sha, tag: 'rect', attrs: { ...box, fill: color, 'fill-opacity': 0.28 } });
-    } else if (branch.merged && parent && target) {
-      const [x0, y0, x1, y1] = [parent.x * k, parent.y * ky, target.x * k, target.y * ky];
-      const y = segment.y * ky;
-      const reach = Math.min(40 * k, (x1 - x0) / 2);
-      const d =
-        `M ${x0} ${y0} C ${x0 + reach * 0.2} ${y0 + (y - y0) * 0.75} ${x0 + reach * 0.4} ${y} ${x0 + reach} ${y} L ${x1 - reach} ${y} ` +
-        `C ${x1 - reach * 0.4} ${y} ${x1 - reach * 0.2} ${y1 + (y - y1) * 0.75} ${x1} ${y1}`;
-      marks.push({
-        key: segment.sha,
-        tag: 'path',
-        attrs: { d, fill: y0 === y1 ? color : 'none', 'fill-opacity': 0.12, stroke: color, 'stroke-width': 2 },
+    const span = x1 - x0;
+    let line = color;
+    if (span > 0 && (parent || target)) {
+      const id = `river-${segment.sha}`;
+      line = `url(#${id})`;
+      water.push({
+        key: `${segment.sha}-color`,
+        tag: 'linearGradient',
+        attrs: { id, gradientUnits: 'userSpaceOnUse', x1: x0, x2: x1, y1: 0, y2: 0 },
+        children: [
+          stop(0, parent ? railColor(scene, parent) : color),
+          stop((into / span) * 0.6, color),
+          stop(1 - (out / span) * 0.6, color),
+          stop(1, target ? railColor(scene, target) : color),
+        ],
       });
+      // Up to the main stream, also when another branch goes on from this one or this one goes on from another.
+      const shore = Math.min(y0, y1);
+      const edge = y0 === y1 ? '' : y1 === y ? ` L ${x1} ${y0}` : y0 === y ? ` L ${x0} ${y1}` : null;
+      if (isSide(branch) && edge !== null) {
+        water.push({
+          key: `${segment.sha}-depth`,
+          tag: 'linearGradient',
+          attrs: { id: `${id}-depth`, gradientUnits: 'userSpaceOnUse', x1: 0, x2: 0, y1: shore, y2: y },
+          children: [stop(0, color, 0), stop(1, color, scene.dark ? 0.24 : 0.16)],
+        });
+        water.push({ key: `${segment.sha}-water`, tag: 'path', attrs: { d: d + edge, fill: `url(#${id}-depth)` } });
+      }
     }
+    const trunk = isTrunk(branch);
+    (trunk ? trunks : streams).push({
+      key: segment.sha,
+      tag: 'path',
+      attrs: {
+        d,
+        fill: 'none',
+        stroke: line,
+        'stroke-width': (trunk ? 5 : 3) * weight,
+        'stroke-linecap': 'round',
+      },
+    });
   }
-  return marks;
+  return [...water, ...streams, ...trunks];
 }
 
 /** One path of arrow heads per color. SVG markers would only appear at the end of a combined path. */
@@ -470,7 +556,6 @@ export function arrowHeads(
   shown: (edge: LayoutEdge) => boolean,
 ): Array<{ color: string; d: string }> {
   if (!SPECS[scene.id].arrows || k < 0.75) return [];
-  const ky = verticalScale(k);
   const gap = nodeRadius(k) + 1.5;
   const groups = new Map<string, string[]>();
   for (const edge of scene.layout.edges) {
@@ -479,7 +564,7 @@ export function arrowHeads(
     const dx = Math.sign(bx - ax);
     const dy = dx === 0 ? Math.sign(by - ay) : 0;
     const x = bx * k - dx * gap;
-    const y = by * ky - dy * gap;
+    const y = by * k - dy * gap;
     const head = `M ${x} ${y} l ${-6 * dx - 3 * dy} ${-6 * dy - 3 * dx} l ${6 * dy} ${6 * dx} z`;
     const color = pick(scene, edge);
     const group = groups.get(color);
@@ -507,15 +592,22 @@ const box = (halfWidth: number, halfHeight: number, rx: number): Outline => ({
   rx,
 });
 
-/** The space a commit takes when it is not round. Selection rings follow it. */
+/** Always wide enough for the initials of the author, and wider the more lines the commit changed. */
+function riverRadius(scene: StyleScene, node: LayoutNode): number {
+  if (node.sha === scene.headSha) return 11;
+  if (node.isMerge) return 9;
+  return Math.round(Math.min(14.5, 8.5 + sizeOf(scene, node.sha) * 0.5) * 10) / 10;
+}
+
+/** The space a commit takes when it is not the usual circle. Selection rings follow it. */
 export function nodeOutline(scene: StyleScene, node: LayoutNode, k: number): Outline | null {
   if (k < 0.75) return null;
   const scale = nodeRadius(k) / 10;
   switch (scene.id) {
-    case 'people':
-      return box(11 * scale, 11 * scale, 5);
-    case 'heat':
-      return box(14 * scale, 11 * scale, 3);
+    case 'river': {
+      const r = (riverRadius(scene, node) + 1) * scale;
+      return box(r, r, r);
+    }
     case 'circuit':
       return box(6 * scale, 6 * scale, 0);
     case 'cards': {
@@ -571,7 +663,7 @@ const eyes = (x: number, y: number): Mark[] => [circle(-x, y, 1.25, INK_ON_PASTE
 
 /** Drawn for a radius of 10. */
 function cuteMarks(id: GraphStyleId, line: string, detailed: boolean, dark: boolean): Mark[] {
-  const animal = id === 'cats' || id === 'bunnies' || id === 'bears';
+  const animal = id === 'cats' || id === 'bunnies';
   // Branch colors are dark on a light page. A face needs light fur to be seen, with the branch color as its outline.
   const color = animal && !dark && detailed ? lighten(line) : line;
   const outlined = (mark: Mark): Mark =>
@@ -605,44 +697,6 @@ function cuteMarks(id: GraphStyleId, line: string, detailed: boolean, dark: bool
               stroke('M-1.8 4.6 Q-0.9 5.8 0 4.6 Q0.9 5.8 1.8 4.6', INK_ON_PASTEL, 0.9),
             ]
           : []),
-      ];
-    case 'bears':
-      return [
-        outlined(circle(-7, -6.5, 3.7, color)),
-        outlined(circle(7, -6.5, 3.7, color)),
-        outlined(circle(0, 0.5, 9.6, color)),
-        ...(detailed
-          ? [
-              circle(-7, -6.5, 1.7, '#ff8fbb'),
-              circle(7, -6.5, 1.7, '#ff8fbb'),
-              oval(0, 4, 4.4, 3.4, '#fff6ee'),
-              ...eyes(3.8, -1.2),
-              oval(0, 2.8, 1.5, 1.1, INK_ON_PASTEL),
-              stroke('M-1.4 5 Q0 6.4 1.4 5', INK_ON_PASTEL, 0.9),
-            ]
-          : []),
-      ];
-    case 'paws':
-      return [
-        {
-          tag: 'path',
-          attrs: {
-            d: 'M0 -1 C4 -1 7.5 3 7 6.4 C6.4 9.8 2.6 8.4 0 8.4 C-2.6 8.4 -6.4 9.8 -7 6.4 C-7.5 3 -4 -1 0 -1 Z',
-            fill: color,
-          },
-        },
-        oval(-7.6, -2, 2.2, 2.9, color),
-        oval(-2.9, -6.4, 2.3, 3.1, color),
-        oval(2.9, -6.4, 2.3, 3.1, color),
-        oval(7.6, -2, 2.2, 2.9, color),
-      ];
-    case 'flowers':
-      return [
-        ...[0, 1, 2, 3, 4].map((petal) => {
-          const angle = (petal * 72 - 90) * (Math.PI / 180);
-          return circle(Math.round(Math.cos(angle) * 58) / 10, Math.round(Math.sin(angle) * 58) / 10, 4.6, color);
-        }),
-        circle(0, 0, 3.6, '#ffd34d'),
       ];
     default:
       return [
@@ -688,7 +742,7 @@ export function nodeArt(scene: StyleScene, node: LayoutNode, k: number): NodeArt
   if (isCute(id)) {
     const detailed = k >= 0.75;
     return {
-      scale: detailed ? scale : 0.7,
+      scale: detailed ? scale : Math.max(0.5, scale),
       marks: [
         ...cuteMarks(id, branch, detailed, scene.dark),
         ...(node.isMerge && !head && detailed ? BOW : []),
@@ -701,33 +755,36 @@ export function nodeArt(scene: StyleScene, node: LayoutNode, k: number): NodeArt
   }
 
   if (k < 0.75) {
-    const color = id === 'classic' || id === 'rings' || id === 'people' ? author : branch;
+    const color = id === 'classic' ? author : branch;
     const open = node.isMerge || head;
+    const r = id === 'river' ? riverRadius(scene, node) * scale : nodeRadius(k);
     return {
       scale: 1,
       marks: [
         open
-          ? dot(5, head ? ink.strong : ink.bg, color, 2)
-          : dot(id === 'metro' ? 1.4 : 5, id === 'metro' ? ink.bg : color),
+          ? dot(r, head ? ink.strong : ink.bg, color, 2)
+          : dot(id === 'metro' ? 1.4 : r, id === 'metro' ? ink.bg : color),
       ],
     };
   }
 
-  const face = (merge: number): Mark[] => [
-    dot(10, head && id === 'rings' ? ink.strong : ink.bg, author, node.isMerge ? merge : 1.75),
-    ...(node.isMerge && !(head && id === 'rings') ? [dot(7.25, 'none', author, 1)] : []),
-    label(initials(node.authorName), 8.5, head && id === 'rings' ? ink.bg : ink.strong),
-  ];
   const square = (half: number, attrs: Mark['attrs']): Mark => ({
     tag: 'rect',
     attrs: { x: -half, y: -half, width: half * 2, height: half * 2, ...attrs },
   });
 
   switch (id) {
-    case 'classic':
-      return { scale, marks: face(2.5) };
-    case 'rings':
-      return { scale, marks: face(1.75) };
+    case 'river': {
+      const r = riverRadius(scene, node);
+      const who = (fill: string) => label(initials(node.authorName), 8.5 + Math.max(0, r - 9) * 0.4, fill);
+      if (head) {
+        const halo: Mark = { tag: 'circle', attrs: { r: r + 7, fill: branch, 'fill-opacity': 0.22 } };
+        return { scale, marks: [halo, dot(r, ink.bg, branch, 3), who(ink.strong)] };
+      }
+      // A merge brings no work of its own, so it stays hollow.
+      if (node.isMerge) return { scale, marks: [dot(r, ink.bg, branch, 2), who(ink.strong)] };
+      return { scale, marks: [dot(r, branch, ink.bg, 2.5), who(readableOn(branch))] };
+    }
     case 'metro':
       if (head) return { scale, marks: [dot(9, ink.strong, ink.bg, 2), dot(4, branch)] };
       return {
@@ -740,47 +797,6 @@ export function nodeArt(scene: StyleScene, node: LayoutNode, k: number): NodeArt
         marks: [
           square(6, { fill: node.isMerge || head ? ink.bg : branch, stroke: branch, 'stroke-width': 2.5 }),
           ...(node.isMerge || head ? [square(head ? 3.4 : 2, { fill: head ? ink.strong : branch })] : []),
-        ],
-      };
-    case 'thin': {
-      const current =
-        scene.headSha && topology(layout).branchOf.get(node.sha) === topology(layout).branchOf.get(scene.headSha);
-      if (head) return { scale, marks: [dot(5, ink.bg, ink.accent, 2.5)] };
-      return { scale, marks: [dot(current ? 4.5 : 3.5, current ? ink.accent : ink.muted)] };
-    }
-    case 'mono':
-      if (head) return { scale, marks: [dot(7, ink.accent, ink.bg, 2)] };
-      return { scale, marks: [dot(node.isMerge ? 6 : 4.5, node.isMerge ? ink.bg : ink.strong, ink.strong, 2)] };
-    case 'terminal':
-      return {
-        scale,
-        marks: [
-          square(6, { fill: ink.bg }),
-          label(head ? '◉' : node.isMerge ? '○' : '●', 15, head ? ink.strong : branch, { 'font-weight': 400 }),
-        ],
-      };
-    case 'bars': {
-      const width = node.isMerge ? 10 : 5;
-      return {
-        scale,
-        marks: [
-          { tag: 'rect', attrs: { x: -width / 2, y: -6, width, height: 12, rx: 2, fill: head ? ink.strong : branch } },
-        ],
-      };
-    }
-    case 'spine':
-      if (topology(layout).branchOf.get(node.sha)?.merged && !head) return { scale, marks: [dot(2.8, branch)] };
-      return { scale, marks: [head ? dot(8.5, branch, ink.strong, 2) : dot(6, ink.bg, branch, 3)] };
-    case 'trail': {
-      const on = trailCache(scene).has(node.sha);
-      return { scale, marks: [dot(head ? 9 : on ? 6 : 4, on ? ink.accent : ink.muted, ink.bg, 2)] };
-    }
-    case 'people':
-      return {
-        scale,
-        marks: [
-          square(11, { rx: 5, fill: author, ...(head ? { stroke: ink.strong, 'stroke-width': 2.5 } : {}) }),
-          label(initials(node.authorName), 10, readableOn(author)),
         ],
       };
     case 'cards': {
@@ -803,50 +819,16 @@ export function nodeArt(scene: StyleScene, node: LayoutNode, k: number): NodeArt
         ],
       };
     }
-    case 'sized': {
-      const r = Math.min(13, 2.5 + sizeOf(scene, node.sha) * 1.05);
-      return {
-        scale,
-        marks: [dot(r + 1.5, ink.bg), dot(r, branch), ...(head ? [dot(r + 3.5, 'none', ink.strong, 1.5)] : [])],
-      };
-    }
-    case 'heat':
-      return {
-        scale,
-        marks: [
-          { tag: 'rect', attrs: { ...box(14, 11, 3), fill: ink.bg } },
-          {
-            tag: 'rect',
-            attrs: {
-              ...box(14, 11, 3),
-              fill: branch,
-              'fill-opacity': Math.round(Math.min(1, 0.22 + sizeOf(scene, node.sha) * 0.08) * 100) / 100,
-              ...(head ? { stroke: ink.strong, 'stroke-width': 2 } : {}),
-            },
-          },
-        ],
-      };
-    case 'flow':
-      return { scale, marks: [dot(head ? 6.5 : 3.8, ink.strong, ink.bg, 1.5)] };
     default:
       return {
         scale,
         marks: [
-          head ? dot(7, ink.bg, branch, 3) : dot(6, node.isMerge ? ink.bg : branch, node.isMerge ? branch : ink.bg, 2),
+          dot(10, ink.bg, author, node.isMerge ? 2.5 : 1.75),
+          ...(node.isMerge ? [dot(7.25, 'none', author, 1)] : []),
+          label(initials(node.authorName), 8.5, ink.strong),
         ],
       };
   }
-}
-
-const trails = new WeakMap<GraphLayout, { head: string | null; trail: Set<string> }>();
-
-function trailCache(scene: StyleScene): Set<string> {
-  let known = trails.get(scene.layout);
-  if (!known || known.head !== scene.headSha) {
-    known = { head: scene.headSha, trail: trailOf(scene) };
-    trails.set(scene.layout, known);
-  }
-  return known.trail;
 }
 
 /** More than halfway to white. */
@@ -866,6 +848,95 @@ function readableOn(color: string): string {
   return r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#1b1b1b' : '#ffffff';
 }
 
+/* ---------- names below a branch ---------- */
+
+/**
+ * Puts the name of every finished branch below its middle, as wide as the branch allows. From further away there is
+ * room for the current branch only. Unpanned screen pixels.
+ */
+export function namesBelow(
+  layout: GraphLayout,
+  labels: RefLabel[],
+  { k, measure = estimateTextWidth }: { k: number; measure?: (text: string) => number },
+): RefLabel[] {
+  const { branches, branchOf } = topology(layout);
+  const bySha = new Map(labels.map((label) => [label.sha, label]));
+  const result = labels.filter((label) => {
+    const branch = branchOf.get(label.sha);
+    return !(
+      branch &&
+      isSide(branch) &&
+      branch.nodes.at(-1)?.sha === label.sha &&
+      label.chips.some((chip) => chip.kind !== 'tag') &&
+      (k >= 0.5 || !label.chips.some((chip) => chip.current))
+    );
+  });
+  if (k < 0.5) return result;
+  const lines = (label: RefLabel) => [
+    { x0: label.x, x1: label.x + label.width, y: label.y },
+    ...(label.subject
+      ? [{ x0: label.subject.x, x1: label.subject.x + measure(label.subject.text), y: label.subject.y ?? label.y }]
+      : []),
+  ];
+  const taken = result.flatMap(lines);
+  /** Leaves out the message, or the whole name, where another branch already has its text. */
+  const put = (label: RefLabel) => {
+    const free = ({ x0, x1, y }: { x0: number; x1: number; y: number }) =>
+      !taken.some((other) => Math.abs(other.y - y) < 14 && other.x0 < x1 + 4 && x0 < other.x1 + 4);
+    const [name, message] = lines(label);
+    if (!free(name) && !label.chips.some((chip) => chip.current)) return;
+    const kept = message && label.chips.length > 0 && !free(message) ? { ...label, subject: null } : label;
+    result.push(kept);
+    taken.push(...lines(kept));
+  };
+  for (const branch of branches) {
+    const { segment, nodes, parent, target } = branch;
+    if (!isSide(branch) || !parent) continue;
+    const tip = nodes.at(-1)!;
+    const end = target?.x ?? (tip.x + branch.next!.nodes[0].x) / 2;
+    const known = bySha.get(tip.sha)?.chips ?? [];
+    const own = known.find((chip) => chip.name === segment.label) ?? known.find((chip) => chip.kind !== 'tag');
+    const room = Math.max(0, (end - parent.x) * k - 6);
+    const middle = ((nodes[0].x + tip.x) / 2) * k;
+    const y = segment.y * k + nodeRadius(k) + 13;
+    const message = k >= 0.75 ? fitText(tip.subject, room, measure) : '';
+    const subject = { x: middle - measure(message) / 2, text: message };
+    const name = own?.name ?? segment.label;
+    if (!name) {
+      // Nobody knows what the branch was called, but its last message still says what it was about.
+      if (message.length >= 4) {
+        const width = measure(message);
+        put({ sha: tip.sha, x: middle - width / 2, y, width, chips: [], hidden: [], subject });
+      }
+      continue;
+    }
+    // Every finished branch of a remote would begin with the same name of that remote.
+    const short = own?.kind === 'remote' ? name.slice(name.indexOf('/') + 1) : name;
+    const text = fitText(short, room, measure, true);
+    if (text.length < 4) continue;
+    const width = Math.ceil(measure(text)) + 14 + (own?.conflictFiles ? 14 : 0);
+    const chip: RefChip = {
+      name,
+      text,
+      width,
+      kind: own?.kind ?? 'local',
+      current: own?.current ?? false,
+      conflictFiles: own?.conflictFiles ?? null,
+    };
+    put({
+      sha: tip.sha,
+      x: middle - width / 2,
+      y,
+      width,
+      chips: [chip],
+      hidden: known.filter((other) => other !== own).map((other) => other.name),
+      subject: message ? { ...subject, y: y + 15 } : null,
+      ...(own ? {} : { inferred: true }),
+    });
+  }
+  return result;
+}
+
 /* ---------- upright labels ---------- */
 
 export interface UprightLabel {
@@ -882,7 +953,6 @@ const UPRIGHT_GAP = 6;
 /** Names turned by 90 degrees: above the first rail, below every other one. Unpanned screen pixels. */
 export function placeUprightLabels(layout: GraphLayout, options: LabelOptions): UprightLabel[] {
   const { k } = options;
-  const ky = verticalScale(k);
   const measure = options.measure ?? estimateTextWidth;
   const offset = nodeRadius(k) + UPRIGHT_GAP;
   const labels: UprightLabel[] = [];
@@ -894,7 +964,7 @@ export function placeUprightLabels(layout: GraphLayout, options: LabelOptions): 
     const shown = all.slice(0, k >= 0.95 ? 2 : 1);
     const up = layout.mode === 'branch' && node.railIndex === 0;
     const x = node.x * k;
-    const start = node.y * ky + (up ? -offset : offset);
+    const start = node.y * k + (up ? -offset : offset);
     let longest = 0;
     const chips = shown.map((chip, index) => {
       const length = Math.ceil(measure(chip.text) + 12 + (chip.conflictFiles ? 14 : 0));

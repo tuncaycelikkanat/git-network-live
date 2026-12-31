@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/preact';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/preact';
+import type { ComponentProps } from 'preact';
 import { describe, expect, it, vi } from 'vitest';
-import { buildGraphLayout } from '../../src/graphLayout';
-import type { Commit } from '../../src/types';
-import { StylePicker } from '../../webview/components/StylePicker';
+import { buildGraphLayout, placeRefLabels } from '../../src/graphLayout';
+import type { Commit, LineCounts } from '../../src/types';
+import { SettingsPanel, type SettingsPanelProps } from '../../webview/components/SettingsPanel';
 import { buildSvg } from '../../webview/export';
 import {
   GRAPH_STYLES,
+  backdrop,
+  distantStreams,
   isGraphStyle,
+  namesBelow,
   nodeArt,
   PAGE_INK,
   placeUprightLabels,
@@ -53,10 +57,15 @@ const commits = [
 ];
 const base = buildGraphLayout(commits, { layoutMode: 'branch', minSlotPx: 40 });
 const ids = GRAPH_STYLES.map((style) => style.id);
-const sizes = Object.fromEntries(commits.map((item, index) => [item.sha, index * 40]));
+const sizes = Object.fromEntries(commits.map((item, index) => [item.sha, [index * 30, index * 10] as LineCounts]));
 const nothing = () => {};
 
-function draw(id: GraphStyleId, k: number, layoutMode: 'branch' | 'author' = 'branch') {
+function draw(
+  id: GraphStyleId,
+  k: number,
+  layoutMode: 'branch' | 'author' = 'branch',
+  props: Partial<ComponentProps<typeof NetworkCanvas>> = {},
+) {
   const plain = layoutMode === 'branch' ? base : buildGraphLayout(commits, { layoutMode, minSlotPx: 40 });
   return render(
     <NetworkCanvas
@@ -81,7 +90,6 @@ function draw(id: GraphStyleId, k: number, layoutMode: 'branch' | 'author' = 'br
       hasMore={false}
       loadingMore={false}
       reveal={null}
-      fitToken={0}
       latestToken={0}
       onViewportChange={nothing}
       onSizeChange={nothing}
@@ -90,6 +98,7 @@ function draw(id: GraphStyleId, k: number, layoutMode: 'branch' | 'author' = 'br
       onHover={nothing}
       onMenu={nothing}
       onLoadMore={nothing}
+      {...props}
     />,
   ).container;
 }
@@ -157,6 +166,127 @@ describe('graph styles', () => {
     const clash = boxes.some((a, i) => boxes.some((b, j) => i < j && overlaps(a.x, b.x) && overlaps(a.y, b.y)));
     expect(clash).toBe(false);
     expect(labels.find((label) => label.sha === sha('c1'))?.hidden).toHaveLength(1);
+    for (const { more } of labels) if (more) expect(more.y + 6).toBeLessThanOrEqual(layout.height);
+  });
+
+  it('lets a finished branch flow out of the main stream and back, with its name below', () => {
+    const layout = styleLayout(base, 'river');
+    const container = draw('river', 1);
+    const topic = layout.nodes.get(sha('b2'))!;
+    const main = layout.nodes.get(sha('a4'))!;
+    const label = namesBelow(layout, placeRefLabels(layout, { k: 1 }), { k: 1 }).find(
+      (item) => item.sha === topic.sha,
+    )!;
+    expect(topic.y).toBeGreaterThan(main.y);
+    expect(label).toMatchObject({ inferred: true, chips: [{ name: 'topic' }] });
+    expect(label.y).toBeGreaterThan(topic.y);
+
+    const stops = container.querySelectorAll(`#river-${topic.sha} stop`);
+    expect(stops).toHaveLength(4);
+    expect(stops[0].getAttribute('stop-color')).toBe(main.railColor);
+    expect(stops[1].getAttribute('stop-color')).toBe(topic.railColor);
+    expect(container.querySelectorAll('.canvas-activity path').length).toBeGreaterThan(0);
+    // Who made a commit has to be readable on every one of them, merges and HEAD included.
+    const marks = Array.from(container.querySelectorAll('[data-node] .canvas-marks'), (node) => node.textContent);
+    expect(marks).toHaveLength(commits.length);
+    expect(marks.filter((text) => text === 'ML')).toHaveLength(commits.length - 1);
+    expect(marks).not.toContain('');
+  });
+
+  it('says how many lines were added and deleted where the pointer is in the strip', () => {
+    const onHover = vi.fn();
+    const props = { onHover, hoveredSha: null as string | null };
+    const view = draw('river', 1, 'branch', props);
+    const strip = view.querySelector('.canvas-activity')!;
+    const at = styleLayout(base, 'river').nodes.get(sha('a3'))!.x + 200;
+    fireEvent.pointerMove(strip, { clientX: at + 3 });
+    expect(onHover).toHaveBeenLastCalledWith(sha('a3'));
+    cleanup();
+
+    const hovered = draw('river', 1, 'branch', { onHover, hoveredSha: sha('a3') });
+    const again = hovered.querySelector('.canvas-activity')!;
+    fireEvent.pointerMove(again, { clientX: at });
+    const tip = hovered.querySelector('.canvas-tip')!;
+    expect(tip.textContent).toContain('+60 −20 lines');
+    expect(tip.textContent).toContain('a3');
+    expect(hovered.querySelector('.canvas-activity-mark')).not.toBeNull();
+    // The merge has no bar of its own.
+    fireEvent.pointerMove(again, { clientX: styleLayout(base, 'river').nodes.get(sha('a4'))!.x + 200 });
+    expect(onHover).not.toHaveBeenCalledWith(sha('a4'));
+    fireEvent.pointerLeave(again);
+    expect(onHover).toHaveBeenLastCalledWith(null);
+    expect(hovered.querySelector('.canvas-tip')).toBeNull();
+  });
+
+  it('keeps a branch on top of another one in the same stream, each with its color and name', () => {
+    const history = [
+      { ...commit('a2', ['a1', 'q1'], 40, ['main']), subject: "Merge branch 'upper'" },
+      // Deleted after it was merged, while the one below it is still there.
+      commit('q1', ['p2'], 30),
+      commit('p2', ['p1'], 20, ['lower']),
+      commit('p1', ['a1'], 10),
+      commit('a1', [], 1),
+    ];
+    const layout = styleLayout(buildGraphLayout(history, { layoutMode: 'branch', minSlotPx: 40 }), 'river');
+    const [lower, upper] = ['p2', 'q1'].map((name) => layout.nodes.get(sha(name))!);
+    expect(lower.y).toBe(upper.y);
+    expect(lower.railColor).not.toBe(upper.railColor);
+    const names = namesBelow(layout, placeRefLabels(layout, { k: 1 }), { k: 1 });
+    for (const [node, name] of [
+      [lower, 'lower'],
+      [upper, 'upper'],
+    ] as const) {
+      const label = names.find((item) => item.sha === node.sha)!;
+      expect(label.chips[0].name).toBe(name);
+      expect(label.y).toBeGreaterThan(node.y);
+    }
+    const scene = { id: 'river', layout, dark: true, headSha: null, sizes: null, ink: {} } as never;
+    const water = backdrop(scene, 1, -Infinity, Infinity).filter(({ key }) => key.endsWith('-water'));
+    expect(water).toHaveLength(2);
+  });
+
+  it.each(['classic', 'river'] as const)('%s keeps its shape at every zoom', (id) => {
+    const spot = (container: Element, name: string) => {
+      const at = container.querySelector(`[data-node="${sha(name)}"]`)!.getAttribute('transform')!;
+      return at
+        .match(/-?[\d.]+/g)!
+        .slice(0, 2)
+        .map(Number);
+    };
+    const layout = styleLayout(base, id);
+    const [from, to] = [layout.nodes.get(sha('a1'))!, layout.nodes.get(sha('b2'))!];
+    for (const k of [2, 1, 0.6, 0.4]) {
+      const container = draw(id, k);
+      const [[x0, y0], [x1, y1]] = [spot(container, 'a1'), spot(container, 'b2')];
+      cleanup();
+      // Commits stand on whole pixels, so each distance may be off by one.
+      expect(Math.abs(x1 - x0 - (to.x - from.x) * k)).toBeLessThanOrEqual(1);
+      expect(Math.abs(y1 - y0 - (to.y - from.y) * k)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('draws the same streams from far away', () => {
+    const scene = { id: 'river', layout: styleLayout(base, 'river'), dark: true, headSha: null, sizes: null } as never;
+    const topic = distantStreams(scene).find(({ nodes }) => nodes.some((node) => node.sha === sha('b2')))!;
+    expect(topic.d.match(/C/g)).toHaveLength(2);
+    expect(distantStreams({ ...(scene as object), id: 'classic' } as never)).toEqual([]);
+  });
+
+  it('never puts two branches of a river on the same place', () => {
+    const history = [commit('t9', ['t8'], 90, ['main'])];
+    for (let i = 8; i > 0; i -= 1) {
+      history.push(commit(`t${i}`, i > 1 ? [`t${i - 1}`, `s${i}`] : [], i * 10));
+      if (i > 1) history.push(commit(`s${i}`, [`t${Math.max(1, i - 3)}`], i * 10 - 5));
+    }
+    const layout = styleLayout(buildGraphLayout(history, { layoutMode: 'branch', minSlotPx: 40 }), 'river');
+    const spans = topology(layout).branches.map(({ segment, nodes, parent, target }) => ({
+      y: segment.y,
+      x: [Math.min(nodes[0].x, parent?.x ?? Infinity), Math.max(nodes.at(-1)!.x, target?.x ?? 0)],
+    }));
+    expect(new Set(spans.map((span) => span.y)).size).toBeGreaterThan(2);
+    const clash = spans.some((a, i) => spans.some((b, j) => i < j && a.y === b.y && overlaps(a.x, b.x)));
+    expect(clash).toBe(false);
+    for (const { y } of spans) expect(y).toBeLessThan(layout.height);
   });
 
   it('knows which branches are finished', () => {
@@ -165,32 +295,69 @@ describe('graph styles', () => {
   });
 
   it('draws bigger commits bigger, and all alike until the sizes are known', () => {
-    const layout = styleLayout(base, 'sized');
-    const radius = (id: string, known: Record<string, number> | null) => {
-      const scene: StyleScene = { id: 'sized', layout, dark: true, ink: PAGE_INK, headSha: null, sizes: known };
-      return nodeArt(scene, layout.nodes.get(sha(id))!, 1).marks[1].attrs.r;
+    const layout = styleLayout(base, 'river');
+    const radius = (id: string, known: Record<string, LineCounts> | null) => {
+      const scene: StyleScene = { id: 'river', layout, dark: true, ink: PAGE_INK, headSha: null, sizes: known };
+      return nodeArt(scene, layout.nodes.get(sha(id))!, 1).marks[0].attrs.r;
     };
-    const known = { [sha('a1')]: 2, [sha('a2')]: 900 };
+    const known = { [sha('a1')]: [2, 0], [sha('a2')]: [100, 800] } as Record<string, LineCounts>;
     expect(radius('a2', known)).toBeGreaterThan(Number(radius('a1', known)));
     expect(radius('a2', null)).toBe(radius('a1', null));
   });
 });
 
-describe('StylePicker', () => {
-  it('offers every style, starts at the current one and stays open while trying them', () => {
-    const onChange = vi.fn();
-    render(<StylePicker value="metro" dark onChange={onChange} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Graph style' }));
-    expect(screen.getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual(
-      expect.arrayContaining(GRAPH_STYLES.map((style) => expect.stringContaining(style.label))),
-    );
-    const metro = screen.getByRole('menuitemradio', { name: 'Metro map' });
-    expect(metro.getAttribute('aria-checked')).toBe('true');
-    expect(document.activeElement).toBe(metro);
-    fireEvent.keyDown(metro, { key: 'ArrowRight' });
-    expect(document.activeElement?.textContent).toContain('Circuit board');
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Cats' }));
-    expect(onChange).toHaveBeenCalledWith('cats');
-    expect(screen.getByRole('menu')).toBeTruthy();
+describe('SettingsPanel', () => {
+  const makeProps = (): SettingsPanelProps => ({
+    wheel: 'move',
+    onWheelChange: vi.fn(),
+    layoutMode: 'branch',
+    onLayoutModeChange: vi.fn(),
+    showTags: true,
+    onShowTagsChange: vi.fn(),
+    showMinimap: false,
+    onShowMinimapChange: vi.fn(),
+    theme: 'dracula',
+    onThemeChange: vi.fn(),
+    graphStyle: 'metro',
+    onGraphStyleChange: vi.fn(),
+    dark: true,
+  });
+  const radio = (name: string) => screen.getByRole('radio', { name });
+
+  it('offers every theme and graph style in one place and marks the current ones', () => {
+    const props = makeProps();
+    render(<SettingsPanel {...props} />);
+    for (const { label } of GRAPH_STYLES) expect(radio(label)).toBeTruthy();
+    expect(within(screen.getByRole('radiogroup', { name: 'Theme' })).getAllByRole('radio')).toHaveLength(7);
+    expect(radio('Dracula').getAttribute('aria-checked')).toBe('true');
+    expect(radio('Metro map').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(radio('Cats'));
+    expect(props.onGraphStyleChange).toHaveBeenCalledWith('cats');
+    fireEvent.click(radio('VS Code'));
+    expect(props.onThemeChange).toHaveBeenCalledWith('auto');
+  });
+
+  it('chooses with the arrow keys and can reach a group that does not hold the current choice', () => {
+    const props = makeProps();
+    render(<SettingsPanel {...props} />);
+    radio('Metro map').focus();
+    fireEvent.keyDown(radio('Metro map'), { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(radio('Circuit board'));
+    expect(props.onGraphStyleChange).toHaveBeenCalledWith('circuit');
+    const cute = within(screen.getByRole('radiogroup', { name: 'Cute graph styles' })).getAllByRole('radio');
+    expect(cute.map((item) => item.tabIndex)).toEqual([0, ...cute.slice(1).map(() => -1)]);
+  });
+
+  it('switches the wheel, the grouping, tags and the minimap', () => {
+    const props = makeProps();
+    render(<SettingsPanel {...props} />);
+    fireEvent.click(radio('Zooms'));
+    expect(props.onWheelChange).toHaveBeenCalledWith('zoom');
+    fireEvent.click(radio('Author'));
+    expect(props.onLayoutModeChange).toHaveBeenCalledWith('author');
+    fireEvent.click(screen.getByRole('switch', { name: 'Tags' }));
+    expect(props.onShowTagsChange).toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole('switch', { name: 'Minimap' }));
+    expect(props.onShowMinimapChange).toHaveBeenCalledWith(true);
   });
 });

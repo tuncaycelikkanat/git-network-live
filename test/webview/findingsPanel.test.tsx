@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/preact';
 import { describe, expect, it, vi } from 'vitest';
 import type { Finding } from '../../src/findings';
 import { isWebviewToHost } from '../../src/types';
-import { FindingsPanel } from '../../webview/components/FindingsPanel';
+import { describeSkipped, FindingsPanel } from '../../webview/components/FindingsPanel';
 
 const sampleFindings: Finding[] = [
   {
@@ -33,7 +33,7 @@ const sampleFindings: Finding[] = [
 describe('isWebviewToHost runtime IPC guard', () => {
   it('accepts valid messages and rejects malformed or unknown payloads', () => {
     expect(isWebviewToHost({ type: 'ready' })).toBe(true);
-    expect(isWebviewToHost({ type: 'setTheme', theme: 'tokyo-night' })).toBe(true);
+    expect(isWebviewToHost({ type: 'setTheme', theme: 'dracula' })).toBe(true);
     const requestSizes = (shas: unknown) => isWebviewToHost({ type: 'requestSizes', shas });
     expect(requestSizes(['a'.repeat(40)])).toBe(true);
     expect(requestSizes(Array(301).fill('a'.repeat(40)))).toBe(false);
@@ -42,6 +42,11 @@ describe('isWebviewToHost runtime IPC guard', () => {
     expect(isWebviewToHost({ type: 'openDiff', a: '1111111', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);
     expect(isWebviewToHost({ type: 'openDiff', a: '', b: '2222222', path: 'x.ts', title: 'diff' })).toBe(true);
     expect(isWebviewToHost({ type: 'suppressFinding', id: 'f-111111' })).toBe(true);
+    const openFound = (rest: object) => isWebviewToHost({ type: 'openFound', path: 'a.ts', ...rest });
+    expect([{}, { line: 3 }, { sha: 'abc12345' }].every(openFound)).toBe(true);
+    expect([{ path: '' }, { line: 0 }, { line: '3' }, { line: 1.5 }, { sha: '--output=x' }].some(openFound)).toBe(
+      false,
+    );
     expect(isWebviewToHost({ type: 'unsuppressFinding', id: 'f-111111abcdef' })).toBe(true);
 
     expect(isWebviewToHost(null)).toBe(false);
@@ -60,24 +65,40 @@ describe('isWebviewToHost runtime IPC guard', () => {
 
 type Props = Parameters<typeof FindingsPanel>[0];
 
-const makeProps = (overrides: Partial<Props> = {}): Props => ({
-  findings: sampleFindings,
-  suppressed: new Set(),
-  deepScanned: false,
-  deepScanning: false,
-  deepSkipped: [],
-  onRunDeepScan: vi.fn(),
-  onFocusSha: vi.fn(),
-  onCleanup: vi.fn(),
-  onSuppress: vi.fn(),
-  onUnsuppress: vi.fn(),
-  ...overrides,
-});
+const makeProps = (overrides: Partial<Props> = {}): Props =>
+  ({
+    findings: sampleFindings,
+    suppressed: new Set(),
+    deepScanned: false,
+    deepScanning: false,
+    deepSkipped: [],
+    onRunDeepScan: vi.fn(),
+    branchTips: {},
+    onFocusSha: vi.fn(),
+    onOpenFile: vi.fn(),
+    onShowIdentities: vi.fn(),
+    onCleanup: vi.fn(),
+    onSuppress: vi.fn(),
+    onUnsuppress: vi.fn(),
+    ...overrides,
+  }) as Props;
 
 const cards = () => document.querySelectorAll('.finding');
 const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
 describe('FindingsPanel', () => {
+  it('offers no commit to show for a finding about a file', () => {
+    const file: Finding = {
+      ...sampleFindings[0],
+      id: 'f-333333',
+      rule: 'large-blob',
+      untrusted: { path: 'big.bin' },
+    };
+    render(<FindingsPanel {...makeProps({ findings: [file] })} />);
+    expect(screen.getByText('big.bin')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
+  });
+
   it('lists findings by severity, focuses a commit, mutes and restores', () => {
     const props = makeProps({ findings: [...sampleFindings].reverse() });
     const { container, rerender } = render(<FindingsPanel {...props} />);
@@ -111,6 +132,77 @@ describe('FindingsPanel', () => {
     expect(button('Clean up branches…').disabled).toBe(true);
   });
 
+  it('leads to every branch it names, as far as it is known', () => {
+    const grouped: Finding = {
+      ...sampleFindings[1],
+      rule: 'merged-not-deleted',
+      evidence: [
+        { fact: 'branch_count', count: 5 },
+        { fact: 'branches_not_listed', count: 2 },
+      ],
+      untrusted: { branches: ['fix/a', 'fix/b', 'constructor'] },
+    };
+    const conflict: Finding = {
+      ...sampleFindings[1],
+      id: 'f-444444',
+      rule: 'branches-conflict',
+      evidence: [{ fact: 'merge_tree_conflict', sha: 'cafe1234', count: 1 }],
+      untrusted: { branch: 'mine', conflicts_with: ['origin/theirs'], files: ['src/a.ts', 'cut/off…'] },
+    };
+    const branchTips = { 'fix/a': 'a'.repeat(40), 'fix/b': 'b'.repeat(40), 'origin/theirs': 'c'.repeat(40) };
+    const props = makeProps({ findings: [grouped, conflict], branchTips });
+    const { container } = render(<FindingsPanel {...props} />);
+    fireEvent.click(button(/fix\/b/));
+    expect(props.onFocusSha).toHaveBeenLastCalledWith('b'.repeat(40));
+    expect(container.textContent).toContain('and 2 more');
+    // Nothing to go to: neither a button nor something inherited from Object.
+    expect(screen.queryByRole('button', { name: /constructor/ })).toBeNull();
+    fireEvent.click(button(/mine/));
+    expect(props.onFocusSha).toHaveBeenLastCalledWith('cafe1234');
+    fireEvent.click(button(/theirs/));
+    expect(props.onFocusSha).toHaveBeenLastCalledWith('c'.repeat(40));
+    fireEvent.click(button(/a\.ts/));
+    expect(props.onOpenFile).toHaveBeenLastCalledWith({ path: 'src/a.ts', sha: 'cafe1234' });
+    expect(screen.queryByRole('button', { name: /cut/ })).toBeNull();
+  });
+
+  it('opens a key on its line, and a deleted secret where it was added', () => {
+    const key: Finding = {
+      ...sampleFindings[0],
+      rule: 'secret-in-file',
+      evidence: [{ fact: 'matches_known_format', sha: 'b10bb10b', count: 12 }],
+      untrusted: { path: 'src/config.ts' },
+    };
+    const old: Finding = {
+      ...sampleFindings[0],
+      id: 'f-555555',
+      rule: 'secret-in-history',
+      evidence: [
+        { fact: 'added_in', sha: 'add0add0' },
+        { fact: 'removed_in', sha: 'de1e7ed0' },
+      ],
+      untrusted: { path: '.env' },
+    };
+    const props = makeProps({ findings: [key, old] });
+    render(<FindingsPanel {...props} />);
+    fireEvent.click(button(/config\.ts/));
+    expect(props.onOpenFile).toHaveBeenLastCalledWith({ path: 'src/config.ts', line: 12 });
+    fireEvent.click(button(/\.env/));
+    expect(props.onOpenFile).toHaveBeenLastCalledWith({ path: '.env', sha: 'add0add0' });
+    fireEvent.click(button('Show where it was removed'));
+    expect(props.onFocusSha).toHaveBeenLastCalledWith('de1e7ed0');
+    expect(screen.queryByRole('button', { name: /^Show [0-9a-f]{8}$/ })).toBeNull();
+  });
+
+  it('says in words what a deep scan left out', () => {
+    expect(describeSkipped(['branches-conflict:overflow: capped_at_12'])).toBe(
+      'Deep scan complete. Only the 12 newest branches were compared with each other.',
+    );
+    expect(describeSkipped(['merge-lost-changes: out_of_time_7_not_checked', 'new-rule: some_reason'])).toBe(
+      'Deep scan was partial. Not fully checked: merges that lost changes (ran out of time, 7 not checked), new-rule (some reason).',
+    );
+  });
+
   it('shows deep scan progress and marks a partial scan', () => {
     const props = makeProps({ findings: [] });
     const { container, rerender } = render(<FindingsPanel {...props} />);
@@ -120,9 +212,11 @@ describe('FindingsPanel', () => {
     rerender(<FindingsPanel {...props} deepScanning />);
     expect(button('Scanning…').disabled).toBe(true);
     rerender(<FindingsPanel {...props} deepScanned />);
-    expect(container.querySelector('.scan-state')?.textContent).toBe('Deep scan complete');
+    expect(container.querySelector('.scan-state')?.textContent).toBe('Deep scan complete.');
     rerender(<FindingsPanel {...props} deepScanned deepSkipped={['large-blob']} />);
-    expect(container.querySelector('.scan-state')?.textContent).toBe('Deep scan was partial. Not checked: large-blob');
+    expect(container.querySelector('.scan-state')?.textContent).toBe(
+      'Deep scan was partial. Not fully checked: large files.',
+    );
   });
 
   it('folds many findings of one rule into a single row', () => {

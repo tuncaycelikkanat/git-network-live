@@ -1,20 +1,17 @@
 import { memo } from 'preact/compat';
 import { buildGraphLayout } from '../../src/graphLayout';
-import type { Commit } from '../../src/types';
+import type { Commit, LineCounts } from '../../src/types';
 import {
   arrowHeads,
   backdrop,
   edgePainter,
-  GRAPH_STYLES,
   nodeArt,
   PAGE_INK,
   styleLayout,
   type GraphStyleId,
   type StyleScene,
 } from '../graphStyles';
-import { PaletteIcon } from './Icons';
 import { MarkView } from './MarkView';
-import { Popover } from './Popover';
 
 const HOUR = 3_600_000;
 
@@ -45,9 +42,12 @@ const SAMPLE: Commit[] = (
 }));
 
 const base = buildGraphLayout(SAMPLE, { layoutMode: 'branch', minSlotPx: 40 });
-const SIZES = Object.fromEntries(SAMPLE.map(({ sha }, index) => [sha, [40, 6, 900, 15, 120, 300][index]]));
+const SIZES = Object.fromEntries(
+  SAMPLE.map(({ sha }, index) => [sha, [[40, 6, 900, 15, 120, 300][index], 0] as LineCounts]),
+);
 
-const Preview = memo(function Preview({ id, dark }: { id: GraphStyleId; dark: boolean }) {
+/** A small graph in the given style, drawn by the same code as the real one. */
+export const StylePreview = memo(function StylePreview({ id, dark }: { id: GraphStyleId; dark: boolean }) {
   // Names would only be noise at this size, so no room is kept for them.
   const layout = styleLayout(base, id, { labels: false });
   const scene: StyleScene = { id, layout, dark, ink: PAGE_INK, headSha: SAMPLE[0].sha, sizes: SIZES };
@@ -71,7 +71,6 @@ const Preview = memo(function Preview({ id, dark }: { id: GraphStyleId; dark: bo
                 d={edge.path}
                 stroke={line.color}
                 stroke-width={line.width}
-                stroke-dasharray={line.dash}
                 stroke-linecap={line.round ? 'round' : undefined}
                 opacity={line.opacity}
               />
@@ -98,54 +97,3 @@ const Preview = memo(function Preview({ id, dark }: { id: GraphStyleId; dark: bo
     </svg>
   );
 });
-
-interface StylePickerProps {
-  value: GraphStyleId;
-  dark: boolean;
-  onChange: (style: GraphStyleId) => void;
-}
-
-/** Stays open while choosing, so that styles can be tried one after another on the real graph. */
-export function StylePicker({ value, dark, onChange }: StylePickerProps) {
-  const groups = Array.from(new Set(GRAPH_STYLES.map((style) => style.group)));
-  const current = GRAPH_STYLES.find((style) => style.id === value);
-  return (
-    <Popover
-      label="Graph style"
-      title={`Graph style: ${current?.label}`}
-      buttonClass="style-button"
-      panelClass="style-popover"
-      button={
-        <>
-          <PaletteIcon />
-          <span className="wide-label">Style</span>
-        </>
-      }
-    >
-      {() =>
-        groups.map((group) => (
-          <div key={group} role="group" aria-label={group}>
-            <div className="popover-label">{group}</div>
-            <div className="style-grid">
-              {GRAPH_STYLES.filter((style) => style.group === group).map((style) => (
-                <button
-                  key={style.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={style.id === value}
-                  data-autofocus={style.id === value ? '' : undefined}
-                  tabIndex={-1}
-                  className="style-option"
-                  onClick={() => onChange(style.id)}
-                >
-                  <Preview id={style.id} dark={dark} />
-                  <span>{style.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ))
-      }
-    </Popover>
-  );
-}

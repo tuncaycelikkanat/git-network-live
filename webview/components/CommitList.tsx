@@ -6,13 +6,14 @@ import { layoutList, type ListLayout } from '../../src/listLayout';
 import type { BranchForecast, Commit, RefTarget, WorkingState } from '../../src/types';
 import type { CommitListProps, MenuTarget } from '../contracts';
 import { relativeDate, shortSha } from '../utils';
+import { Avatar } from './Avatar';
 import { AlertIcon } from './Icons';
 import { forecastText, groupRefs, RefChip, type RefGroup } from './RefChip';
 import '../list.css';
 
-export const ROW_HEIGHT = 22;
-const LANE_WIDTH = 12;
-const GUTTER_PAD = 10;
+export const ROW_HEIGHT = 26;
+const LANE_WIDTH = 14;
+const GUTTER_PAD = 13;
 const MAX_LANES = 12;
 const MAX_LANES_NARROW = 6;
 const NARROW_WIDTH = 480;
@@ -30,7 +31,7 @@ const FALLBACK_HEIGHT = 440;
 const SCROLL_IDLE_MS = 120;
 const WORKING_ID = 'working';
 const MID = ROW_HEIGHT / 2;
-const TURN = 8;
+const TURN = 9;
 
 const absoluteFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -127,7 +128,7 @@ const GraphBlock = memo(function GraphBlock(props: GraphBlockProps) {
       width={props.gutter}
       height={bottom}
       fill="none"
-      stroke-width={1.6}
+      stroke-width={1.75}
       aria-hidden="true"
     >
       <g className="cl-lines">
@@ -150,11 +151,11 @@ const GraphBlock = memo(function GraphBlock(props: GraphBlockProps) {
         const center = { cx: x(lane), cy: y(first + i) };
         return (
           <Fragment key={commit.sha}>
-            {commit.sha === props.headSha && <circle {...center} r={6.5} stroke={color ?? 'var(--muted)'} />}
+            {commit.sha === props.headSha && <circle {...center} r={7} stroke={color ?? 'var(--muted)'} />}
             <circle
               {...center}
               className={className.filter(Boolean).join(' ')}
-              r={hollow ? 3 : 3.75}
+              r={hollow ? 3.25 : 4}
               stroke={color}
               fill={hollow ? undefined : color}
             />
@@ -182,6 +183,9 @@ interface RowProps {
   working: WorkingState | null;
   /** Changes once a minute so relative dates stay right. */
   minute: number;
+  /** Color of the line that the commit is on. */
+  color: string;
+  dark: boolean;
   onRefMenu: (commit: Commit, ref: RefTarget, event: MouseEvent) => void;
   onStashMenu: (commit: Commit, target: MenuTarget, event: MouseEvent) => void;
   onStashClick: (event: MouseEvent) => void;
@@ -241,7 +245,7 @@ const CommitRow = memo(function CommitRow(props: RowProps) {
     <div
       role="row"
       className={className}
-      style={{ top: index * ROW_HEIGHT }}
+      style={{ top: index * ROW_HEIGHT, '--rail': props.color }}
       data-id={commit.sha}
       aria-rowindex={index + 1}
       aria-selected={has(Flag.Selected) || compare !== null}
@@ -307,7 +311,8 @@ const CommitRow = memo(function CommitRow(props: RowProps) {
         </span>
       </div>
       <div role="gridcell" className="cl-author" title={`${commit.authorName} <${commit.authorEmail}>`}>
-        {commit.authorName}
+        <Avatar commit={commit} dark={props.dark} />
+        <span>{commit.authorName}</span>
       </div>
       <div role="gridcell" className="cl-date" title={absoluteFormat.format(commit.date)}>
         {relativeDate(commit.date)}
@@ -363,7 +368,7 @@ function WorkingRow({ working, lane, selected, tabStop }: WorkingRowProps) {
       aria-label={[title, ...counts, operation].filter(Boolean).join(', ')}
       tabIndex={tabStop ? 0 : -1}
     >
-      <svg className="cl-graph" width={x + 5} height={ROW_HEIGHT} fill="none" stroke-width={1.6} aria-hidden="true">
+      <svg className="cl-graph" width={x + 5} height={ROW_HEIGHT} fill="none" stroke-width={1.75} aria-hidden="true">
         {lane !== null && <path className="cl-working-line" d={`M${x} ${MID + 4}V${ROW_HEIGHT}`} />}
         <circle className="cl-working-dot" cx={x} cy={MID} r={4} />
       </svg>
@@ -700,7 +705,20 @@ export function CommitList(props: CommitListProps) {
   // Reusing the element of an unchanged row lets Preact skip it, which matters while scrolling.
   const rowCache = useMemo(
     () => new Map<string, VNode>(),
-    [commits, offset, headSha, props.currentBranch, props.showTags, maxChips, props.forecasts, working, minute],
+    [
+      commits,
+      layout,
+      props.colors,
+      props.dark,
+      offset,
+      headSha,
+      props.currentBranch,
+      props.showTags,
+      maxChips,
+      props.forecasts,
+      working,
+      minute,
+    ],
   );
   const rows: VNode[] = [];
   const renderRow = (index: number) => {
@@ -737,6 +755,8 @@ export function CommitList(props: CommitListProps) {
           forecasts={props.forecasts}
           working={working}
           minute={minute}
+          color={props.colors?.get(commit.sha) ?? laneColor(layout.lanes[index - offset], props.dark)}
+          dark={props.dark}
           onRefMenu={onRefMenu}
           onStashMenu={openChipMenu}
           onStashClick={onStashClick}

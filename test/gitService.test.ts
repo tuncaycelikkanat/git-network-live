@@ -279,11 +279,11 @@ describe('getCommitSizes', () => {
     const empty = git(repo, 'rev-parse', 'HEAD').trim();
 
     expect(await getCommitSizes(repo, [empty, merge, change, side, root])).toEqual({
-      [root]: 2,
-      [side]: 3,
-      [change]: 2,
-      [merge]: 3,
-      [empty]: 0,
+      [root]: [2, 0],
+      [side]: [3, 0],
+      [change]: [1, 1],
+      [merge]: [3, 0],
+      [empty]: [0, 0],
     });
     expect(await getCommitSizes(repo, [])).toEqual({});
     await expect(getCommitSizes(repo, ['--all'])).rejects.toThrow('Invalid commit identifier.');

@@ -14,6 +14,8 @@ interface LayoutPrefs {
   layoutMode: LayoutMode;
   /** A matter of taste, so it is the same in every repository. */
   graphStyle: GraphStyleId;
+  /** What the plain mouse wheel does on the network. Also the same everywhere. */
+  wheel: 'move' | 'zoom';
   showTags: boolean;
   showMinimap: boolean;
   onlyMatches: boolean;
@@ -42,6 +44,7 @@ export const DEFAULT_LAYOUT: LayoutPrefs = {
   detailsHeight: 260,
   layoutMode: 'branch',
   graphStyle: DEFAULT_GRAPH_STYLE,
+  wheel: 'move',
   showTags: true,
   showMinimap: false,
   onlyMatches: false,
@@ -68,6 +71,7 @@ function parsePrefs(raw: unknown): ViewPrefs {
     detailsHeight: number(value.detailsHeight, DETAILS_MIN_HEIGHT, 2000, base.detailsHeight),
     layoutMode: value.layoutMode === 'author' ? 'author' : 'branch',
     graphStyle: isGraphStyle(value.graphStyle) ? value.graphStyle : base.graphStyle,
+    wheel: value.wheel === 'zoom' ? 'zoom' : 'move',
     showTags: flag(value.showTags, base.showTags),
     showMinimap: flag(value.showMinimap, base.showMinimap),
     onlyMatches: flag(value.onlyMatches, base.onlyMatches),
@@ -105,6 +109,7 @@ const storedKey = (stored: Stored, key: string): string =>
 const prefsFor = (stored: Stored, key: string): ViewPrefs => ({
   ...(stored.repos[storedKey(stored, key)] ?? { ...stored.last, ...NO_FILTERS }),
   graphStyle: stored.last.graphStyle,
+  wheel: stored.last.wheel,
 });
 
 export function useViewPrefs(host: Host, repoKey: string) {

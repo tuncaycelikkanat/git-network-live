@@ -106,7 +106,7 @@ export function BranchFilter({
       button={
         <>
           <GitBranchIcon />
-          <span className="wide-label">Branches</span>
+          <span className="wide-label">Branch</span>
           {badge(selected.length)}
         </>
       }
@@ -143,7 +143,7 @@ export function AuthorFilter({
       button={
         <>
           <PersonIcon />
-          <span className="wide-label">Authors</span>
+          <span className="wide-label">Author</span>
           {badge(selected.length)}
         </>
       }
@@ -179,9 +179,14 @@ export function DateFilter({
     <Popover
       label="Filter by date"
       menu={false}
-      buttonClass={`icon-only ${from || to ? 'active' : ''}`}
+      buttonClass={from || to ? 'active' : ''}
       panelClass="date-popover"
-      button={<CalendarIcon />}
+      button={
+        <>
+          <CalendarIcon />
+          <span className="wide-label">Date</span>
+        </>
+      }
     >
       {() => (
         <>

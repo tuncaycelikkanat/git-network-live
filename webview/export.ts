@@ -3,24 +3,25 @@ import {
   buildTimeAxis,
   labelHeight,
   OVERVIEW_ZOOM,
+  lineWeight,
   placeRailNames,
   placeRefLabels,
-  verticalScale,
   type GraphLayout,
   type RefChip,
 } from '../src/graphLayout';
-import type { BranchForecast } from '../src/types';
+import type { BranchForecast, LineCounts } from '../src/types';
 import { EXPORT_LANE_MARGIN, getGraphPalette, GRAPH_FONT_FAMILY, type GraphPalette } from './theme';
 import {
   arrowHeads,
   backdrop,
   DEFAULT_GRAPH_STYLE,
+  distantStreams,
   edgePainter,
   isCute,
+  namesBelow,
   nodeArt,
   placeUprightLabels,
   styleSpec,
-  topology,
   UPRIGHT_WIDTH,
   usesUprightLabels,
   type GraphStyleId,
@@ -73,6 +74,17 @@ function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+/** `share` of the first hex color over the second. */
+function mixColors(top: string, base: string, share: number): string {
+  const parts = (hex: string) => {
+    const full = hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex;
+    return [1, 3, 5].map((at) => parseInt(full.slice(at, at + 2), 16));
+  };
+  const below = parts(base);
+  const mixed = parts(top).map((value, i) => Math.round(value * share + below[i] * (1 - share)));
+  return `#${mixed.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+}
+
 function safeColor(value: string, fallback: string): string {
   const trimmed = (value ?? '').trim();
   return /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed) ? trimmed : fallback;
@@ -89,13 +101,13 @@ export interface ExportOptions {
   zoom?: number;
   /** The layout has to be prepared with `styleLayout` for the same style. */
   graphStyle?: GraphStyleId;
-  sizes?: Record<string, number> | null;
+  sizes?: Record<string, LineCounts> | null;
 }
 
-const markup = ({ tag, attrs, text }: Mark) =>
+const markup = ({ tag, attrs, text, children = [] }: Mark): string =>
   `<${tag}${Object.entries(attrs)
     .map(([name, value]) => ` ${name}="${escapeXml(String(value))}"`)
-    .join('')}>${text === undefined ? '' : escapeXml(text)}</${tag}>`;
+    .join('')}>${text === undefined ? children.map(markup).join('') : escapeXml(text)}</${tag}>`;
 
 const AXIS_HEIGHT = 24;
 const MONO_FONT_FAMILY = "ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace";
@@ -106,7 +118,6 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const palette = options.palette ?? getGraphPalette(dark);
   const headSha = options.headSha ?? null;
   const k = options.zoom ?? 1;
-  const ky = verticalScale(k);
   const overview = k < OVERVIEW_ZOOM;
   const pick = (item: { color: string; colorLight: string }) =>
     safeColor(dark ? item.color : item.colorLight, palette.accent);
@@ -143,11 +154,15 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   };
   const uprightNames = usesUprightLabels(id, k);
   const upright = uprightNames ? placeUprightLabels(layout, labelOptions) : [];
-  const labels = uprightNames ? [] : placeRefLabels(layout, labelOptions);
+  const besides = uprightNames ? [] : placeRefLabels(layout, labelOptions);
+  const labels = spec.below ? namesBelow(layout, besides, { k }) : besides;
+  const named = new Set(spec.below ? labels.map((label) => label.sha) : []);
   // The whole graph is in the picture, so an upright name is never out of view.
   const names = uprightNames
     ? []
-    : placeRailNames(layout, labels, { k, left: -Infinity, right: Infinity }, undefined, halfHeight);
+    : placeRailNames(layout, labels, { k, left: -Infinity, right: Infinity }, undefined, halfHeight).filter(
+        ({ segment }) => !named.has(segment.sha),
+      );
 
   const offsetX = EXPORT_LANE_MARGIN + 34;
   const graphRight = labels.reduce(
@@ -156,15 +171,15 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   );
   const width = Math.ceil(graphRight + offsetX + 16);
   const legendHeight = layout.mode === 'branch' ? layout.lanes.length * 28 + 24 : 0;
-  const graphHeight = Math.max(Math.ceil(layout.height * ky), legendHeight);
+  const graphHeight = Math.max(Math.ceil(layout.height * k), legendHeight);
   const height = graphHeight + AXIS_HEIGHT;
 
   const bands =
     layout.mode === 'author'
       ? layout.lanes
           .map((lane) => {
-            const y = (lane.yStart ?? 0) * ky;
-            const band = (lane.height ?? layout.laneHeight) * ky;
+            const y = (lane.yStart ?? 0) * k;
+            const band = (lane.height ?? layout.laneHeight) * k;
             const fill =
               lane.index % 2 === 1
                 ? `<rect x="-24" y="${round(y)}" width="${width}" height="${round(band)}" fill="${palette.bandEven}"/>`
@@ -180,10 +195,10 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const lines = layout.edges.filter((edge) => edge.kind === 'straight');
   const faint = k < 0.12;
   const paintOf = edgePainter(scene);
-  const weight = k < 0.75 ? 0.55 : 1;
+  const weight = lineWeight(k);
   const edges = [
     ...[...connectors, ...lines].map((edge) => {
-      if (overview) {
+      if (overview && !(id === 'river' && !paintOf(edge))) {
         const connector = edge.kind !== 'straight';
         return stroke(pick(edge), connector ? 1.5 : 2, edge.path, connector && faint ? ' opacity="0.3"' : '');
       }
@@ -193,14 +208,14 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
         safeColor(paint.color, palette.accent),
         paint.width > 3 ? paint.width * weight : paint.width,
         edge.path,
-        (paint.dash ? ` stroke-dasharray="${paint.dash}"` : '') +
-          (paint.round ? ' stroke-linecap="round"' : '') +
+        (paint.round ? ' stroke-linecap="round"' : '') +
           (paint.opacity === undefined ? '' : ` opacity="${paint.opacity}"`),
       );
     }),
+    ...(overview ? distantStreams(scene) : []).map(({ color, d }) => stroke(safeColor(color, palette.accent), 2, d)),
     ...layout.stubs.map((stub) => stroke(pick(stub), 2, `M ${stub.x} ${stub.y} h -30`, ' stroke-dasharray="2 4"')),
   ].join('');
-  const scale = k === 1 ? '' : ` transform="scale(${k} ${ky})"`;
+  const scale = k === 1 ? '' : ` transform="scale(${k})"`;
   // Older viewers ignore this and only draw thinner lines.
   const edgeMarkup = `<g fill="none" stroke-linejoin="round"${scale}>${
     k === 1 ? edges : edges.replace(/<path /g, '<path vector-effect="non-scaling-stroke" ')
@@ -218,40 +233,36 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     .map((node) => {
       const art = nodeArt(scene, node, k);
       const size = art.scale === 1 ? '' : ` scale(${art.scale})`;
-      return `<g transform="translate(${round(node.x * k)} ${round(node.y * ky)})${size}">${art.marks.map(markup).join('')}</g>`;
+      return `<g transform="translate(${round(node.x * k)} ${round(node.y * k)})${size}">${art.marks.map(markup).join('')}</g>`;
     })
     .join('');
 
   const chipHeight = labelHeight(k);
-  const chipRadius = isCute(id) ? chipHeight / 2 : 2;
-  const chipColors = (chip: RefChip, plain = false) => {
-    const tag = chip.kind === 'tag';
-    const fill = chip.current ? palette.fgStrong : tag ? palette.tagBg : plain ? palette.bg : palette.badgeBg;
-    const border = chip.current ? palette.fgStrong : tag ? palette.tagStroke : plain ? 'none' : palette.badgeStroke;
-    const fg = chip.current
-      ? palette.bg
-      : tag
-        ? palette.tagFg
-        : plain || chip.kind === 'remote'
-          ? palette.muted
-          : palette.badgeFg;
-    return { fill, border, fg };
+  const chipRadius = isCute(id) ? chipHeight / 2 : 4;
+  const chipColors = (chip: RefChip, color: string, plain = false) => {
+    if (chip.current) return { fill: palette.fgStrong, border: palette.fgStrong, fg: palette.bg };
+    if (chip.kind === 'tag') return { fill: palette.tagBg, border: palette.tagStroke, fg: palette.tagFg };
+    if (plain) return { fill: palette.bg, border: 'none', fg: palette.muted };
+    const remote = chip.kind === 'remote';
+    return {
+      fill: mixColors(color, palette.bg, remote ? 0.06 : 0.16),
+      border: mixColors(color, palette.bg, remote ? 0.35 : 0.6),
+      fg: remote ? palette.muted : palette.badgeFg,
+    };
   };
   const chipMarkup = (chip: RefChip, x: number, centerY: number, color: string, plain = false) => {
     const y = Math.round(centerY - chipHeight / 2);
     const tag = chip.kind === 'tag';
-    const { fill, border, fg } = chipColors(chip, plain);
+    const { fill, border, fg } = chipColors(chip, color, plain);
     const left = Math.round(x);
     const mark = tag
       ? `<path d="M${left + 5.5} ${y + chipHeight / 2 - 3.5}h4l4 3.5-4 3.5h-4z" fill="none" stroke="${fg}"/>`
-      : chip.current
-        ? ''
-        : `<rect x="${left}" y="${y}" width="2.5" height="${chipHeight}" fill="${color}"/>`;
+      : '';
     const warningX = left + chip.width - 11;
     const warning = chip.conflictFiles
       ? `<path d="M${warningX} ${y + chipHeight / 2 - 4.5}l5 9h-10zM${warningX} ${y + chipHeight / 2 - 1}v2" fill="none" stroke="${chip.current ? palette.bg : palette.yellow}" stroke-width="1.4" stroke-linejoin="round"/>`
       : '';
-    return `<g><title>${escapeXml(chip.name)}</title><rect x="${left + 0.5}" y="${y + 0.5}" width="${chip.width - 1}" height="${chipHeight - 1}" rx="${chipRadius}" fill="${fill}" stroke="${border}"/>${isCute(id) && !tag ? '' : mark}${text(
+    return `<g><title>${escapeXml(chip.name)}</title><rect x="${left + 0.5}" y="${y + 0.5}" width="${chip.width - 1}" height="${chipHeight - 1}" rx="${chipRadius}" fill="${fill}" stroke="${border}"/>${mark}${text(
       left + (tag ? 17 : 7),
       y + chipHeight / 2,
       chip.text,
@@ -261,12 +272,12 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   };
 
   const uprightChip = ({ chip, x, y, length }: UprightLabel['chips'][number], color: string) => {
-    const { fill, border, fg } = chipColors(chip);
+    const { fill, border, fg } = chipColors(chip, color);
     const middle = (length - (chip.conflictFiles ? 14 : 0)) / 2;
     const warning = chip.conflictFiles
       ? `<path d="M0 ${length - 15}l5 9h-10zM0 ${length - 11.5}v2" fill="none" stroke="${chip.current ? palette.bg : palette.yellow}" stroke-width="1.4" stroke-linejoin="round"/>`
       : '';
-    return `<g transform="translate(${round(x)} ${round(y)})"><title>${escapeXml(chip.name)}</title>${line(0, -6, 0, length + 6, color)}<rect x="${-UPRIGHT_WIDTH / 2 + 0.5}" y="0.5" width="${UPRIGHT_WIDTH - 1}" height="${length - 1}" rx="3" fill="${fill}" stroke="${border}"/><g transform="translate(0 ${middle}) rotate(90)">${text(0, 0, chip.text, fg, ` text-anchor="middle" font-size="10"${chip.current ? ' font-weight="600"' : ''}`)}</g>${warning}</g>`;
+    return `<g transform="translate(${round(x)} ${round(y)})"><title>${escapeXml(chip.name)}</title>${line(0, -6, 0, length + 6, color)}<rect x="${-UPRIGHT_WIDTH / 2 + 0.5}" y="0.5" width="${UPRIGHT_WIDTH - 1}" height="${length - 1}" rx="4" fill="${fill}" stroke="${border}"/><g transform="translate(0 ${middle}) rotate(90)">${text(0, 0, chip.text, fg, ` text-anchor="middle" font-size="10"${chip.current ? ' font-weight="600"' : ''}`)}</g>${warning}</g>`;
   };
   const uprightMarkup = upright
     .map((label) => {
@@ -279,17 +290,14 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
     })
     .join('');
 
-  const branches = id === 'spine' ? topology(layout).branches : null;
   const nameMarkup = names
     .map(({ segment, x, y, width: nameWidth, text: name }) => {
-      const branch = branches?.find((item) => item.segment === segment);
-      const count = branch?.merged ? ` (${branch.nodes.length})` : '';
       return chipMarkup(
         {
           name: segment.label ?? '',
           kind: 'local',
-          text: name + count,
-          width: nameWidth + count.length * 6,
+          text: name,
+          width: nameWidth,
           current: false,
           conflictFiles: null,
         },
@@ -308,10 +316,11 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
       const parts = label.chips.map((chip) => {
         const chipX = x;
         x += chip.width + 4;
-        return chipMarkup(chip, chipX, label.y, color);
+        return chipMarkup(chip, chipX, label.y, color, label.inferred);
       });
       if (label.hidden.length > 0) parts.push(text(x + 4, label.y, `+${label.hidden.length}`, palette.muted));
-      if (label.subject) parts.push(text(label.subject.x, label.y, label.subject.text, palette.muted));
+      if (label.subject)
+        parts.push(text(label.subject.x, label.subject.y ?? label.y, label.subject.text, palette.muted));
       return parts.join('');
     })
     .join('');
@@ -336,7 +345,7 @@ export function buildSvg(layout: GraphLayout, options: ExportOptions = {}): stri
   const legend = layout.lanes
     .map((lane, index) => {
       const y =
-        layout.mode === 'author' ? ((lane.yStart ?? 0) + (lane.height ?? layout.laneHeight) / 2) * ky : 24 + index * 28;
+        layout.mode === 'author' ? ((lane.yStart ?? 0) + (lane.height ?? layout.laneHeight) / 2) * k : 24 + index * 28;
       const count = `${lane.commitCount} ${lane.commitCount === 1 ? 'commit' : 'commits'}`;
       return `<circle cx="16" cy="${round(y)}" r="4" fill="${pick(lane)}"/>${text(28, y - 6, truncate(lane.name, 22), palette.fgStrong)}${text(28, y + 7, count, palette.muted, ' font-size="10"')}`;
     })

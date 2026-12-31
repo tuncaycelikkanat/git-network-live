@@ -221,6 +221,9 @@ function primaryRefLabel(refs: string[] | undefined, kinds: RefKinds): string | 
 export function branchNameFromMerge(subject: string, parentIndex: number): string | undefined {
   const pull = /^Merge pull request #\d+ from [^/\s]+\/(\S+)/.exec(subject) ?? /^Merged in (\S+) \(/.exec(subject);
   if (pull) return pull[1];
+  // A subject that people write by hand: "merge: fix/login into develop".
+  const written = parentIndex === 1 ? /^merge:? (\S*[^\s'",:]) into \S+$/i.exec(subject) : null;
+  if (written && !/^(branch|it|this|changes)$/i.test(written[1])) return written[1].replace(/^origin\//, '');
   const branches = /^Merge (?:remote-tracking )?branch(?:es)? ('.*)$/.exec(subject);
   // "Merge branch 'main' of host:repo" is a pull: the side branch is not a branch of its own.
   if (!branches || /^'[^']+' of /.test(branches[1])) return undefined;
@@ -271,7 +274,8 @@ function assignBranchRails(
     const tipA = hasChild.has(a.sha) ? 1 : 0;
     const tipB = hasChild.has(b.sha) ? 1 : 0;
     if (tipA !== tipB) return tipA - tipB;
-    return b.date - a.date || a.sha.localeCompare(b.sha);
+    // By column, not by date: commits made in the same second would otherwise cut a branch in two.
+    return (xBySha.get(b.sha) ?? 0) - (xBySha.get(a.sha) ?? 0);
   });
 
   const chainBySha = new Map<string, number>();
@@ -972,18 +976,14 @@ export interface GraphSize {
   height: number;
 }
 
-const VERTICAL_GROWTH = 0.35;
-
-/**
- * Vertical scale for a zoom level. It has a floor so that every rail keeps room for its name, and
- * grows slowly past 100%, where zooming in is about making room along the time axis.
- */
-export function verticalScale(k: number): number {
-  return k > 1 ? 1 + (k - 1) * VERTICAL_GROWTH : Math.max(k, OVERVIEW_ZOOM);
+/** In proportion to the graph while zoomed out, and growing slower than it when zooming in. */
+export function nodeRadius(k: number): number {
+  return k < 0.75 ? Math.max(2, 11.55 * k) : Math.min(14, 10 * k ** 0.5);
 }
 
-export function nodeRadius(k: number): number {
-  return k < OVERVIEW_ZOOM ? 2 : k < 0.75 ? 5 : Math.min(14, 10 * k ** 0.5);
+/** How much of their full width lines keep at a zoom level. */
+export function lineWeight(k: number): number {
+  return Math.min(1, Math.max(0.5, k));
 }
 
 /** Space kept to the right of the newest commit for its label and subject. */
@@ -993,8 +993,7 @@ function rightRoom(size: GraphSize): number {
 
 function fitZoom(layout: GraphLayout, size: GraphSize): number {
   const horizontal = (size.width - LEFT_ROOM - rightRoom(size)) / Math.max(1, layout.maxX);
-  const scale = (size.height - 24) / Math.max(1, layout.height);
-  const vertical = scale > 1 ? 1 + (scale - 1) / VERTICAL_GROWTH : Math.max(scale, OVERVIEW_ZOOM);
+  const vertical = (size.height - 24) / Math.max(1, layout.height);
   return Math.max(0.002, Math.min(horizontal, vertical, 1.5));
 }
 
@@ -1005,7 +1004,7 @@ export function minZoom(layout: GraphLayout, size: GraphSize): number {
 export function clampViewport(next: GraphViewport, layout: GraphLayout, size: GraphSize): GraphViewport {
   const k = Math.min(MAX_ZOOM, Math.max(minZoom(layout, size), next.k));
   const width = Math.max(1, layout.width) * k;
-  const height = Math.max(1, layout.height) * verticalScale(k);
+  const height = Math.max(1, layout.height) * k;
   const within = (value: number, low: number, high: number) => Math.min(high, Math.max(Math.min(low, high), value));
   return {
     x:
@@ -1034,11 +1033,14 @@ export function latestViewport(layout: GraphLayout, size: GraphSize, headSha: st
   const margin = 56;
   const k = Math.min(1, Math.max(0.75, (size.height - margin) / Math.max(1, spread)));
   const bothFit = spread * k + margin <= size.height;
+  // The outermost names keep a small margin of their own, which may be cut when that shows the whole graph.
+  const overflow = Math.max(1, layout.height) * k - size.height;
+  const start = overflow > 0 && overflow <= 12 ? -overflow / 2 : 0;
   return clampViewport(
     {
       x: size.width - room - newest.x * k,
       // Older history usually sits on the upper rails, so keep as much of it as fits above the pair.
-      y: bothFit ? Math.min(24, size.height - margin / 2 - (top + spread) * k) : size.height / 2 - newest.y * k,
+      y: bothFit ? Math.min(start, size.height - margin / 2 - (top + spread) * k) : size.height / 2 - newest.y * k,
       k,
     },
     layout,
@@ -1118,15 +1120,14 @@ export function commitsBetween(layout: GraphLayout, minX: number, maxX: number):
 
 /** The commit closest to a point given in unpanned screen pixels, within `reach` pixels. */
 export function commitAt(layout: GraphLayout, k: number, x: number, y: number, reach: number): LayoutNode | null {
-  const ky = verticalScale(k);
   let best: LayoutNode | null = null;
   let bestDistance = reach;
   for (const row of graphIndex(layout).rows) {
-    if (Math.abs(row.y * ky - y) > reach) continue;
+    if (Math.abs(row.y * k - y) > reach) continue;
     const at = upperBound(row.xs, x / k);
     for (const node of [row.nodes[at - 1], row.nodes[at]]) {
       if (!node) continue;
-      const distance = Math.hypot(node.x * k - x, node.y * ky - y);
+      const distance = Math.hypot(node.x * k - x, node.y * k - y);
       if (distance <= bestDistance) {
         best = node;
         bestDistance = distance;
@@ -1182,7 +1183,10 @@ export interface RefLabel {
   chips: RefChip[];
   /** Refs that did not fit. */
   hidden: string[];
-  subject: { x: number; text: string } | null;
+  /** Beside the names, or below them when it has a height of its own. */
+  subject: { x: number; text: string; y?: number } | null;
+  /** Names a branch that no longer exists. */
+  inferred?: boolean;
 }
 
 export interface LabelOptions {
@@ -1241,12 +1245,14 @@ export function chipsFor(node: LayoutNode, options: LabelOptions, measure: (text
       const forecast = kind === 'local' ? options.forecasts?.[name] : undefined;
       const text = fitText(name, MAX_CHIP_TEXT, measure, true);
       const conflictFiles = forecast?.status === 'conflict' ? forecast.files : null;
+      const current = isHead && kind === 'local' && name === options.currentBranch;
       return {
         name,
         kind,
         text,
-        width: chipWidth(text, kind, conflictFiles !== null, measure),
-        current: isHead && kind === 'local' && name === options.currentBranch,
+        // The current branch is set in bold, which is a little wider.
+        width: chipWidth(text, kind, conflictFiles !== null, measure) + (current ? Math.ceil(measure(text) * 0.08) : 0),
+        current,
         conflictFiles,
       };
     });
@@ -1281,7 +1287,6 @@ interface Box {
  */
 export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefLabel[] {
   const { k } = options;
-  const ky = verticalScale(k);
   const overview = k < OVERVIEW_ZOOM;
   const measure = options.measure ?? estimateTextWidth;
   const index = graphIndex(layout);
@@ -1301,7 +1306,7 @@ export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefL
     );
     if (hit) return false;
     for (const row of index.rows) {
-      const y = row.y * ky;
+      const y = row.y * k;
       if (y + radius <= box.y0 || y - radius >= box.y1) continue;
       if ((row.xs[upperBound(row.xs, (box.x0 - radius) / k)] ?? Infinity) * k < box.x1 + radius) return false;
     }
@@ -1330,7 +1335,7 @@ export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefL
   const labels: RefLabel[] = [];
   for (const { node, chips } of candidates) {
     const cx = node.x * k;
-    const cy = node.y * ky;
+    const cy = node.y * k;
     const total = (count: number) =>
       chips.slice(0, count).reduce((sum, chip) => sum + chip.width + CHIP_GAP, -CHIP_GAP) +
       (count < chips.length ? 26 + CHIP_GAP : 0);
@@ -1371,7 +1376,7 @@ export function placeRefLabels(layout: GraphLayout, options: LabelOptions): RefL
     if (besideTip && k >= 0.6) {
       const x = box.x1 + 7;
       const limit = Math.min(280, besideX + beside - x);
-      const line = firstVertical(index, (x - 6) / k, (x + limit) / k, (cy - 7) / ky, (cy + 7) / ky);
+      const line = firstVertical(index, (x - 6) / k, (x + limit) / k, (cy - 7) / k, (cy + 7) / k);
       const room = Math.min(limit, line * k - x - 6);
       const text = room >= 60 ? fitText(node.subject, room, measure) : '';
       if (text) {
@@ -1408,7 +1413,7 @@ export interface RailName {
 
 /**
  * One name per branch in view, held at the left edge while the branch runs past it.
- * Left out when the label at the branch tip is already close by.
+ * Left out when the label at the branch tip is in view.
  */
 export function placeRailNames(
   layout: GraphLayout,
@@ -1419,7 +1424,6 @@ export function placeRailNames(
   nodeHalfHeight = 0,
 ): RailName[] {
   const { k, left, right } = view;
-  const ky = verticalScale(k);
   const radius = nodeRadius(k);
   const onRail = k < 0.7;
   const taken: Box[] = labels
@@ -1435,10 +1439,10 @@ export function placeRailNames(
     const tipX = (layout.nodes.get(segment.sha)?.x ?? segment.maxX) * k;
     const tipLabelled = !segment.inferred && tipX >= left && tipX < right;
     let x = Math.max(left + 6, start + (onRail ? 8 : radius + 6));
-    if (tipLabelled && (!held || tipX - x < 260)) continue;
+    if (tipLabelled) continue;
     const text = fitText(segment.label, 150, measure, true);
     const width = Math.ceil(measure(text) + 14);
-    const y = segment.y * ky - (onRail ? 0 : Math.max(radius, nodeHalfHeight) + 3 + labelHeight(k) / 2);
+    const y = segment.y * k - (onRail ? 0 : Math.max(radius, nodeHalfHeight) + 3 + labelHeight(k) / 2);
     for (const box of taken) {
       if (Math.abs((box.y0 + box.y1) / 2 - y) < labelHeight(k) - 0.2 && box.x0 < x + width + 4 && x < box.x1 + 4)
         x = box.x1 + 6;
